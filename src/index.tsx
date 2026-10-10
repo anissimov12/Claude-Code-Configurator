@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
-import { useState, type ReactNode } from "react";
-import { render, Box, Text, useApp, useInput } from "ink";
+import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
+import { render, Box, Text, Spacer, useApp, useInput, useStdout } from "ink";
 import TextInput from "ink-text-input";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -11,6 +11,7 @@ import {
   readFileSync,
   renameSync,
   writeFileSync,
+  writeSync,
 } from "node:fs";
 
 /* MARK: cfg file
@@ -247,23 +248,136 @@ interface MenuItem {
   onRight?: () => void;
 }
 
-/** Arrow-key menu: ↑↓ select, → / Enter act, ← / Esc back. */
-function Menu({
+export const clampIndex = (i: number, len: number) =>
+  len <= 0 ? 0 : Math.min(Math.max(i, 0), len - 1);
+
+export const stickyCursor = new Map<string, number>();
+export const testSize = { rows: 0, columns: 0 };
+
+function useTerminal(fallback = 24) {
+  const { stdout } = useStdout();
+  const [size, setSize] = useState(() => ({
+    rows: stdout?.rows || fallback,
+    columns: stdout?.columns || 80,
+  }));
+
+  useEffect(() => {
+    if (!stdout?.on) return;
+    const onResize = () =>
+      setSize({ rows: stdout.rows || fallback, columns: stdout.columns || 80 });
+    stdout.on("resize", onResize);
+    onResize();
+    return () => void stdout.off("resize", onResize);
+  }, [stdout, fallback]);
+
+  return {
+    rows: testSize.rows || (size.rows > 0 ? size.rows : fallback),
+    columns: testSize.columns || size.columns,
+  };
+}
+
+const textRows = (text: string, columns: number) =>
+  Math.max(1, Math.ceil(text.length / Math.max(10, columns - 2))); // paddingX={1}
+
+const SLACK = 1;
+const LIST_FLOOR = 5;
+const ROOMY_ROWS = 24;
+
+const sliceRows = (n: number, space: number) => {
+  const show = space >= n ? n : Math.max(0, space - 1);
+  return { show, more: n - show };
+};
+const chromeFor = ({
+  rows,
+  columns,
+  head,
+  hint,
+  note,
+}: {
+  rows: number;
+  columns: number;
+  head: number;
+  hint: string;
+  note?: string;
+}) => {
+  const hintRows = 1 + textRows(hint, columns); // the hint sits under its own blank
+  const noteRows = note ? 1 + textRows(note, columns) : 0;
+  const room = rows - head;
+  const showHint = room - hintRows >= LIST_FLOOR;
+  const showNote =
+    noteRows > 0 && rows >= ROOMY_ROWS && room - hintRows - noteRows >= LIST_FLOOR;
+  return {
+    showHint,
+    showNote,
+    reserved: head + (showHint ? hintRows : 0) + (showNote ? noteRows : 0) + SLACK,
+  };
+};
+
+const ChromeContext = createContext(3);
+const useChrome = () => useContext(ChromeContext);
+
+export function Menu({
   items,
   onBack,
   isActive = true,
+  cursorKey,
+  reserved = 6,
+  maxRows,
 }: {
   items: MenuItem[];
   onBack?: () => void;
   isActive?: boolean;
+  cursorKey?: string;
+  reserved?: number;
+  maxRows?: number;
 }) {
-  const [cursor, setCursor] = useState(0);
+  const { rows, columns } = useTerminal();
+  const len = items.length;
+
+  const capacity = Math.max(1, maxRows ?? rows - reserved);
+  const overflowing = len > capacity && capacity >= 3;
+  const maxVisible = len <= capacity ? capacity : Math.max(1, capacity - (overflowing ? 2 : 0));
+  const height = Math.max(1, Math.min(maxVisible, len || 1));
+
+  const [view, setView] = useState(() => ({
+    cursor: clampIndex(cursorKey ? (stickyCursor.get(cursorKey) ?? 0) : 0, len),
+    start: 0,
+  }));
+
+  const cursor = clampIndex(view.cursor, len);
+  let start = Math.min(Math.max(view.start, 0), Math.max(0, len - height));
+  if (cursor < start) start = cursor;
+  else if (cursor >= start + height) start = cursor - height + 1;
+
+  const move = (step: number, wrap = false) => {
+    setView((v) => {
+      const from = clampIndex(v.cursor, len);
+      const to = wrap ? (((from + step) % len) + len) % len : clampIndex(from + step, len);
+      let s = Math.min(Math.max(v.start, 0), Math.max(0, len - height));
+      if (to < s) s = to;
+      else if (to >= s + height) s = to - height + 1;
+      if (cursorKey) stickyCursor.set(cursorKey, to);
+      return { cursor: to, start: s };
+    });
+  };
+
+  const page = Math.max(1, height - 1); // one row of overlap for context
 
   useInput(
-    (_, key) => {
+    (input, key) => {
+      if (!len) {
+        if (key.escape || key.leftArrow) onBack?.();
+        return;
+      }
       const it = items[cursor];
-      if (key.upArrow) setCursor((c) => (c - 1 + items.length) % items.length);
-      else if (key.downArrow) setCursor((c) => (c + 1) % items.length);
+      // key.meta is also true for Escape, and Escape arrives as input === "".
+      const plain = !key.meta && !key.ctrl && input.length === 1;
+      if (key.upArrow || (plain && input === "k")) move(-1, true);
+      else if (key.downArrow || (plain && input === "j")) move(1, true);
+      else if (key.pageUp) move(-page);
+      else if (key.pageDown) move(page);
+      else if (key.home || (plain && input === "g")) move(-len);
+      else if (key.end || (plain && input === "G")) move(len);
       else if (key.return) it?.onSelect();
       else if (key.rightArrow) (it?.onRight ?? it?.onSelect)?.();
       else if (key.leftArrow) (it?.onLeft ?? onBack)?.();
@@ -272,21 +386,42 @@ function Menu({
     { isActive },
   );
 
+  const labelWidth = Math.max(12, Math.min(40, columns - 20));
+
   return (
     <Box flexDirection="column">
-      {items.map((it, i) => {
-        const sel = i === cursor;
+      {overflowing && <Text dimColor>{start > 0 ? `↑ ${start} more` : " "}</Text>}
+      {items.slice(start, start + height).map((it, i) => {
+        const idx = start + i;
+        const sel = idx === cursor;
         return (
-          <Box key={i}>
+          <Box key={idx}>
             <Text bold={sel}>{sel ? "❯ " : "  "}</Text>
-            <Box width={40}>
-              <Text bold={sel}>{it.label}</Text>
+            <Box width={labelWidth}>
+              <Text bold={sel} wrap="truncate-end">
+                {it.label}
+              </Text>
             </Box>
             {it.value !== undefined &&
-              (typeof it.value === "string" ? <Text dimColor>{it.value}</Text> : it.value)}
+              (typeof it.value === "string" ? (
+                <Text dimColor wrap="truncate-end">
+                  {it.value}
+                </Text>
+              ) : (
+                it.value
+              ))}
           </Box>
         );
       })}
+      {overflowing && (
+        <Box>
+          <Text dimColor>{start + height < len ? `↓ ${len - start - height} more` : " "}</Text>
+          <Spacer />
+          <Text dimColor>
+            {cursor + 1}/{len}
+          </Text>
+        </Box>
+      )}
     </Box>
   );
 }
@@ -301,8 +436,11 @@ const Flag = ({ on }: { on: boolean }) => (
   <Text bold={on} dimColor={!on}>{on ? "[x]" : "[ ]"}</Text>
 );
 
-const NAV_HINT = "↑↓ select · →/Enter open · ←/Esc back";
+const NAV_HINT = "↑↓/jk select · PgUp/PgDn · Home/End · →/Enter open · ←/Esc back";
 const EDIT_HINT = "Enter — confirm · Esc — cancel";
+
+const PICKER_NOTE = "Order = order in /model (requires Claude Code ≥ 2.1.243). Read only from user/managed settings, not from project/local. Applies on the next claude launch.";
+const RESTRICTED = "! The config has availableModels — it may hide rows from this list.";
 
 /* MARK: generic form 
 */
@@ -318,13 +456,14 @@ interface FormAction {
   run: (v: Record<string, string>) => string | void;
 }
 
-function Form({
+export function Form({
   title,
   fields,
   initial,
   actions,
   onBack,
   note,
+  menuKey,
 }: {
   title: string;
   fields: FieldDef[];
@@ -332,11 +471,16 @@ function Form({
   actions: FormAction[];
   onBack: () => void;
   note?: string;
+  menuKey?: string;
 }) {
   const [v, setV] = useState<Record<string, string>>(initial);
   const [editing, setEditing] = useState<string | null>(null);
   const [backup, setBackup] = useState("");
   const [error, setError] = useState("");
+  const { rows, columns } = useTerminal();
+  const hint = editing ? EDIT_HINT : NAV_HINT;
+  const head = useChrome() + 2 + (error ? textRows(`✗ ${error}`, columns) : 0);
+  const { reserved, showNote, showHint } = chromeFor({ rows, columns, head, hint, note });
 
   useInput(
     (_, key) => {
@@ -385,13 +529,21 @@ function Form({
 
   return (
     <Box flexDirection="column">
-      <Text bold>{title}</Text>
+      <Text bold wrap="truncate-end">
+        {title}
+      </Text>
       <Box marginTop={1}>
-        <Menu items={items} onBack={onBack} isActive={editing === null} />
+        <Menu
+          items={items}
+          onBack={onBack}
+          isActive={editing === null}
+          cursorKey={menuKey}
+          reserved={reserved}
+        />
       </Box>
       {error ? <Text bold>✗ {error}</Text> : null}
-      {note ? <Hint>{note}</Hint> : null}
-      <Hint>{editing ? EDIT_HINT : NAV_HINT}</Hint>
+      {showNote ? <Hint>{note}</Hint> : null}
+      {showHint ? <Hint>{hint}</Hint> : null}
     </Box>
   );
 }
@@ -439,6 +591,7 @@ function ProviderForm({
   return (
     <Form
       title={provider.name}
+      menuKey={`form:${provider.id}`}
       fields={fields}
       initial={initial as unknown as Record<string, string>}
       onBack={onCancel}
@@ -476,6 +629,9 @@ function PickerScreen({
   onBack: () => void;
 }) {
   const [edit, setEdit] = useState<{ index: number | null } | null>(null);
+  // measured before the early return below, and used only by the list branch
+  const { rows, columns } = useTerminal();
+  const chrome = useChrome();
 
   if (edit) {
     const idx = edit.index;
@@ -577,20 +733,31 @@ function PickerScreen({
     { label: "← Back", onSelect: onBack },
   ];
 
+  const { reserved, showNote, showHint } = chromeFor({
+    rows,
+    columns,
+    // app frame, title, and the warning line, which wraps on a narrow terminal
+    head: chrome + 2 + (restricted ? textRows(RESTRICTED, columns) : 0),
+    hint: NAV_HINT,
+    note: PICKER_NOTE,
+  });
+
   return (
     <Box flexDirection="column">
-      <Text bold>Model list in /model</Text>
+      <Text bold wrap="truncate-end">
+        Model list in /model
+      </Text>
       <Box marginTop={1}>
-        <Menu items={items} onBack={onBack} />
+        <Menu
+          items={items}
+          onBack={onBack}
+          cursorKey="picker"
+          reserved={reserved}
+        />
       </Box>
-      {restricted && (
-        <Text dimColor>! The config has availableModels — it may hide rows from this list.</Text>
-      )}
-      <Hint>
-        Order = order in /model (requires Claude Code ≥ 2.1.243). Read only from user/managed
-        settings, not from project/local. Applies on the next claude launch.
-      </Hint>
-      <Hint>{NAV_HINT}</Hint>
+      {restricted && <Text dimColor>{RESTRICTED}</Text>}
+      {showNote ? <Hint>{PICKER_NOTE}</Hint> : null}
+      {showHint ? <Hint>{NAV_HINT}</Hint> : null}
     </Box>
   );
 }
@@ -609,6 +776,16 @@ function Settings({
 }) {
   const [editing, setEditing] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
+  const { rows, columns } = useTerminal();
+  const hint = editing
+    ? "Digits only · empty = default · " + EDIT_HINT
+    : "↑↓ select · ←/→/Enter toggle · Enter on a number — edit · Esc back";
+  const { reserved, showHint } = chromeFor({
+    rows,
+    columns,
+    head: useChrome() + 2, // app frame, title, the blank under it
+    hint,
+  });
 
   useInput(
     (_, key) => {
@@ -665,15 +842,19 @@ function Settings({
 
   return (
     <Box flexDirection="column">
-      <Text bold>Settings</Text>
+      <Text bold wrap="truncate-end">
+        Settings
+      </Text>
       <Box marginTop={1}>
-        <Menu items={items} onBack={onBack} isActive={editing === null} />
+        <Menu
+          items={items}
+          onBack={onBack}
+          isActive={editing === null}
+          cursorKey="settings"
+          reserved={reserved}
+        />
       </Box>
-      <Hint>
-        {editing
-          ? "Digits only · empty = default · " + EDIT_HINT
-          : "↑↓ select · ←/→/Enter toggle · Enter on a number — edit · Esc back"}
-      </Hint>
+      {showHint ? <Hint>{hint}</Hint> : null}
     </Box>
   );
 }
@@ -681,40 +862,63 @@ function Settings({
 /* MARK: scr: read-only view 
 */
 
-function ViewScreen({ cfg, onBack }: { cfg: Json; onBack: () => void }) {
+export function ViewScreen({ cfg, onBack }: { cfg: Json; onBack: () => void }) {
   useInput(() => onBack());
+  const { rows, columns } = useTerminal();
   const env: Env = cfg.env ?? {};
   const keys = Object.keys(env);
   const picker = readPicker(cfg);
+  const head = useChrome() + 2; // the "env in …" title and the blank under it
+  const { reserved, showHint } = chromeFor({ rows, columns, head, hint: "Any key — back" });
+
+  const room = Math.max(0, rows - reserved);
+  const envSpace = Math.min(room, Math.max(1, Math.ceil(room / 2)));
+  const envFit = sliceRows(keys.length || 1, envSpace);
+  const envMore = keys.length ? envFit.more : 0; // "(empty)" is one row, not a list
+  const pickerSpace = Math.max(0, room - envSpace);
+  const pickerBody = Math.max(0, pickerSpace - 2); // the blank above it + the title
+  const pickerFit = sliceRows(picker.options.length, Math.max(0, pickerBody - 1)); // flag line
+
   return (
     <Box flexDirection="column">
-      <Text bold>env in {CONFIG_PATH}</Text>
+      <Text bold wrap="truncate-end">
+        env in {CONFIG_PATH}
+      </Text>
       <Box marginTop={1} flexDirection="column">
-        {keys.length === 0 && <Text dimColor>(empty)</Text>}
-        {keys.map((k) => (
-          <Text key={k}>
-            <Text bold>{k}</Text>=
-            {/TOKEN|KEY/.test(k) && env[k] ? maskSecret(String(env[k])) : JSON.stringify(env[k])}
-          </Text>
-        ))}
-      </Box>
-      <Box marginTop={1} flexDirection="column">
-        <Text bold>modelPicker</Text>
-        {picker.options.length === 0 ? (
-          <Text dimColor>(not set)</Text>
-        ) : (
-          <>
-            <Text>replaceBuiltInOptions = {String(picker.replace)}</Text>
-            {picker.options.map((o, i) => (
-              <Text key={i}>
-                {i + 1}. {o.model}
-                {o.label ? <Text dimColor> — {o.label}</Text> : null}
+        {keys.length === 0
+          ? envFit.show > 0 && <Text dimColor>(empty)</Text>
+          : keys.slice(0, envFit.show).map((k) => (
+              <Text key={k} wrap="truncate-end">
+                <Text bold>{k}</Text>=
+                {/TOKEN|KEY/.test(k) && env[k] ? maskSecret(String(env[k])) : JSON.stringify(env[k])}
               </Text>
             ))}
-          </>
-        )}
+        {envMore > 0 && <Text dimColor>… +{envMore} more (use a taller terminal)</Text>}
       </Box>
-      <Hint>Any key — back</Hint>
+      {pickerBody > 0 && (
+        <Box marginTop={1} flexDirection="column">
+          <Text bold wrap="truncate-end">
+            modelPicker
+          </Text>
+          {picker.options.length === 0 ? (
+            <Text dimColor>(not set)</Text>
+          ) : (
+            <>
+              <Text>replaceBuiltInOptions = {String(picker.replace)}</Text>
+              {picker.options.slice(0, pickerFit.show).map((o, i) => (
+                <Text key={i} wrap="truncate-end">
+                  {i + 1}. {o.model}
+                  {o.label ? <Text dimColor> — {o.label}</Text> : null}
+                </Text>
+              ))}
+              {pickerFit.more > 0 && (
+                <Text dimColor>… +{pickerFit.more} more (use a taller terminal)</Text>
+              )}
+            </>
+          )}
+        </Box>
+      )}
+      {showHint ? <Hint>Any key — back</Hint> : null}
     </Box>
   );
 }
@@ -730,11 +934,17 @@ type Screen =
   | { name: "settings" }
   | { name: "view" };
 
-function App({ initial }: { initial: Json }) {
+export function App({ initial }: { initial: Json }) {
   const { exit } = useApp();
   const [cfg, setCfg] = useState<Json>(initial);
   const [screen, setScreen] = useState<Screen>({ name: "main" });
   const [status, setStatus] = useState<{ ok: boolean; text: string } | null>(null);
+  const { rows, columns } = useTerminal();
+  const chrome = 3 + (status ? 1 + textRows(status.text, columns) : 0);
+  const mainHint = "↑↓ select · →/Enter open · Ctrl+C quit";
+  const providersHint = `● — active provider · ${NAV_HINT}`;
+  const mainChrome = chromeFor({ rows, columns, head: chrome, hint: mainHint });
+  const provChrome = chromeFor({ rows, columns, head: chrome + 2, hint: providersHint });
 
   const env: Env = cfg.env ?? {};
   const current = detectProvider(env);
@@ -786,6 +996,8 @@ function App({ initial }: { initial: Json }) {
     body = (
       <>
         <Menu
+          cursorKey="main"
+          reserved={mainChrome.reserved}
           items={[
             { label: "Provider and model aliases", value: current.name, onSelect: () => go({ name: "providers" }) },
             { label: "Model list in /model", value: `${picker.options.length} items`, onSelect: () => go({ name: "picker" }) },
@@ -794,16 +1006,20 @@ function App({ initial }: { initial: Json }) {
             { label: "Quit", onSelect: exit },
           ]}
         />
-        <Hint>↑↓ select · →/Enter open · Ctrl+C quit</Hint>
+        {mainChrome.showHint ? <Hint>{mainHint}</Hint> : null}
       </>
     );
   } else if (screen.name === "providers") {
     body = (
       <>
-        <Text bold>Select a provider</Text>
+        <Text bold wrap="truncate-end">
+          Select a provider
+        </Text>
         <Box marginTop={1}>
           <Menu
             onBack={home}
+            cursorKey="providers"
+            reserved={provChrome.reserved}
             items={[
               ...PROVIDERS.map((p): MenuItem => ({
                 label: `${p.id === current.id ? "● " : "  "}${p.name}`,
@@ -814,7 +1030,7 @@ function App({ initial }: { initial: Json }) {
             ]}
           />
         </Box>
-        <Hint>● — active provider · {NAV_HINT}</Hint>
+        {provChrome.showHint ? <Hint>{providersHint}</Hint> : null}
       </>
     );
   } else if (screen.name === "form") {
@@ -858,8 +1074,12 @@ function App({ initial }: { initial: Json }) {
   return (
     <Box flexDirection="column" paddingX={1}>
       <Text bold>Claude Code · configurator</Text>
-      <Text dimColor>{CONFIG_PATH}</Text>
-      <Box marginTop={1} flexDirection="column">{body}</Box>
+      <Text dimColor wrap="truncate-start">
+        {CONFIG_PATH}
+      </Text>
+      <Box marginTop={1} flexDirection="column">
+        <ChromeContext.Provider value={chrome}>{body}</ChromeContext.Provider>
+      </Box>
       {status && (
         <Box marginTop={1}>
           <Text bold>{status.text}</Text>
@@ -872,22 +1092,53 @@ function App({ initial }: { initial: Json }) {
 /* MARK: entry point
 */
 
-let initial: Json = {};
-try {
-  initial = loadConfig();
-} catch (e) {
-  console.error(
-    `Failed to parse ${CONFIG_PATH}: ${(e as Error).message}\n` +
-      "Fix the file by hand — the app will not overwrite anything.",
-  );
-  process.exit(1);
+const ALT_ENTER = "\x1b[?1049h\x1b[2J\x1b[H"; // alternate screen + clear home
+const ALT_LEAVE = "\x1b[?1049l"; // give the terminal back the way we found it
+
+if (import.meta.main) {
+  let initial: Json = {};
+  try {
+    initial = loadConfig();
+  } catch (e) {
+    console.error(
+      `Failed to parse ${CONFIG_PATH}: ${(e as Error).message}\n` +
+        "Fix the file by hand — the app will not overwrite anything.",
+    );
+    process.exit(1);
+  }
+
+  if (!process.stdin.isTTY) {
+    console.error("An interactive terminal (TTY) is required.");
+    process.exit(1);
+  }
+
+  let restored = false;
+  const restore = () => {
+    if (restored) return;
+    restored = true;
+    try {
+      writeSync(1, ALT_LEAVE);
+    } catch {
+      process.stdout.write(ALT_LEAVE);
+    }
+  };
+  process.on("exit", restore);
+  process.on("uncaughtException", (e) => {
+    restore();
+    console.error(e);
+    process.exit(1);
+  });
+  const onSignal = () => {
+    restore();
+    process.exit(0);
+  };
+  process.on("SIGINT", onSignal);
+  process.on("SIGTERM", onSignal);
+
+  process.stdout.write(ALT_ENTER);
+
+  const app = render(<App initial={initial} />, {
+    maxFps: 60,
+  });
+  void app.waitUntilExit().then(restore, restore);
 }
-
-if (!process.stdin.isTTY) {
-  console.error("An interactive terminal (TTY) is required.");
-  process.exit(1);
-}
-
-process.stdout.write("\x1b[2J\x1b[3J\x1b[H");
-
-render(<App initial={initial} />);
