@@ -47,6 +47,8 @@ const CONFIG_PATH =
     ? resolve(argv[fileIdx + 1]!.replace(/^~/, homedir()))
     : join(homedir(), ".claude", "settings.json");
 
+const APP_VERSION = "0.2.1"; // injected at build time via package.json version
+
 function loadConfig(): Json {
   if (!existsSync(CONFIG_PATH)) return {};
   const raw = readFileSync(CONFIG_PATH, "utf8").trim();
@@ -1804,7 +1806,7 @@ export function App({ initial, routerInitial }: { initial: Json; routerInitial?:
 
   return (
     <Box flexDirection="column" paddingX={1}>
-      <Text bold>Claude Code · configurator</Text>
+      <Text bold>Claude Code Configurator · v{APP_VERSION}</Text>
       <Text dimColor wrap="truncate-start">
         {CONFIG_PATH}
       </Text>
