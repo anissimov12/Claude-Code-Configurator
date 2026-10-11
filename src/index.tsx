@@ -13,6 +13,25 @@ import {
   writeFileSync,
   writeSync,
 } from "node:fs";
+import {
+  autostartInstalled,
+  fetchContextWindow,
+  installAutostart,
+  loadRouter,
+  makeId,
+  readActiveId,
+  readLog,
+  removeAutostart,
+  routerHealth,
+  routerUrl,
+  runRouter,
+  saveRouter,
+  startRouter,
+  stopRouter,
+  type RouterConfig,
+  type RouterModels,
+  type RouterProvider,
+} from "./router";
 
 /* MARK: cfg file
 */
@@ -48,6 +67,26 @@ function withEnv(cfg: Json, fn: (env: Env) => void): Json {
   fn(env);
   if (Object.keys(env).length) next.env = env;
   else delete next.env;
+  return next;
+}
+
+function withLoginHelper(cfg: Json, on: boolean): Json {
+  const next: Json = structuredClone(cfg);
+  const r = loadRouter();
+  const viaRouter = next.env?.ANTHROPIC_BASE_URL === routerUrl(r);
+  const tok = viaRouter ? r.token : String(next.env?.ANTHROPIC_AUTH_TOKEN ?? "");
+  const safe = /^[\w.-]+$/.test(tok) ? tok : "claude-config";
+  if (on) {
+    next.apiKeyHelper = `echo ${safe}`;
+    if (viaRouter && next.env) {
+      delete next.env.ANTHROPIC_AUTH_TOKEN;
+      if (!Object.keys(next.env).length) delete next.env;
+    }
+  } else {
+    if (typeof next.apiKeyHelper === "string" && /^echo\s+[\w.-]+$/.test(next.apiKeyHelper))
+      delete next.apiKeyHelper;
+    if (viaRouter) next.env = { ...(next.env ?? {}), ANTHROPIC_AUTH_TOKEN: r.token };
+  }
   return next;
 }
 
@@ -148,7 +187,7 @@ function readForm(env: Env): FormValues {
     sonnet: env.ANTHROPIC_DEFAULT_SONNET_MODEL ?? "",
     opus: env.ANTHROPIC_DEFAULT_OPUS_MODEL ?? "",
     fable: env.ANTHROPIC_DEFAULT_FABLE_MODEL ?? "",
-    // ANTHROPIC_SMALL_FAST_MODEL — the deprecated ancestor of HAIKU
+    // ANTHROPIC_SMALL_FAST_MODEL - the deprecated ancestor of HAIKU
     haiku: env.ANTHROPIC_DEFAULT_HAIKU_MODEL ?? env.ANTHROPIC_SMALL_FAST_MODEL ?? "",
   };
 }
@@ -178,7 +217,7 @@ function applyProvider(cfg: Json, p: Provider, v: FormValues): Json {
     // so the official key is never sent to a third-party provider by accident
     delete env.ANTHROPIC_API_KEY;
     env.ANTHROPIC_BASE_URL = v.baseUrl.trim();
-    env.ANTHROPIC_AUTH_TOKEN = v.apiKey.trim();
+    if (v.apiKey.trim()) env.ANTHROPIC_AUTH_TOKEN = v.apiKey.trim(); // key is optional
     if (p.emptyApiKey) env.ANTHROPIC_API_KEY = "";
   });
 }
@@ -208,12 +247,25 @@ function writePicker(cfg: Json, options: PickerEntry[], replace: boolean): Json 
   return next;
 }
 
-function cleanEntry(v: Record<string, string>): PickerEntry {
-  const e: PickerEntry = { model: v.model!.trim() };
-  if (v.label?.trim()) e.label = v.label.trim();
-  if (v.description?.trim()) e.description = v.description.trim();
-  return e;
+const strip1m = (m: string) => m.replace(/\[1m\]$/i, "");
+
+function splitModel(
+  model: string,
+  providers: RouterProvider[],
+): { provider?: RouterProvider; id: string } {
+  const i = model.indexOf(",");
+  if (i > 0) {
+    const p = providers.find((x) => x.id === model.slice(0, i));
+    if (p) return { provider: p, id: strip1m(model.slice(i + 1)) }; // contexts are keyed without [1m]
+  }
+  return { id: model };
 }
+
+const provLabel = (p: RouterProvider, all: RouterProvider[]) =>
+  all.filter((x) => x.name === p.name).length > 1 ? `${p.name} (${p.id})` : p.name;
+
+const fmtTokens = (n: number) =>
+  n >= 1e6 ? `${+(n / 1e6).toFixed(2)}M` : n >= 1000 ? `${Math.round(n / 1000)}k` : String(n);
 
 /* MARK: othr settings
 */
@@ -361,8 +413,6 @@ export function Menu({
     });
   };
 
-  const page = Math.max(1, height - 1); // one row of overlap for context
-
   useInput(
     (input, key) => {
       if (!len) {
@@ -374,8 +424,6 @@ export function Menu({
       const plain = !key.meta && !key.ctrl && input.length === 1;
       if (key.upArrow || (plain && input === "k")) move(-1, true);
       else if (key.downArrow || (plain && input === "j")) move(1, true);
-      else if (key.pageUp) move(-page);
-      else if (key.pageDown) move(page);
       else if (key.home || (plain && input === "g")) move(-len);
       else if (key.end || (plain && input === "G")) move(len);
       else if (key.return) it?.onSelect();
@@ -436,11 +484,11 @@ const Flag = ({ on }: { on: boolean }) => (
   <Text bold={on} dimColor={!on}>{on ? "[x]" : "[ ]"}</Text>
 );
 
-const NAV_HINT = "↑↓/jk select · PgUp/PgDn · Home/End · →/Enter open · ←/Esc back";
-const EDIT_HINT = "Enter — confirm · Esc — cancel";
+const NAV_HINT = "↑↓/jk select · Home/End · →/Enter open · ←/Esc back";
+const EDIT_HINT = "Enter - confirm · Esc - cancel";
 
-const PICKER_NOTE = "Order = order in /model (requires Claude Code ≥ 2.1.243). Read only from user/managed settings, not from project/local. Applies on the next claude launch.";
-const RESTRICTED = "! The config has availableModels — it may hide rows from this list.";
+const PICKER_NOTE = "Order = order in /model (requires Claude Code ≥ 2.1.242). Each model is bound to its provider: the router sends it there. Read only from user/managed settings, not from project/local. Applies on the next claude launch.";
+const RESTRICTED = "! The config has availableModels - it may hide rows from this list.";
 
 /* MARK: generic form 
 */
@@ -449,11 +497,14 @@ interface FieldDef {
   key: string;
   label: string;
   secret?: boolean;
+  options?: string[];
 }
 interface FormAction {
   label: string;
-  /** Return a string — that is the error text, shown under the form. */
-  run: (v: Record<string, string>) => string | void;
+  run: (
+    v: Record<string, string>,
+    set: (key: string, value: string) => void,
+  ) => string | void | Promise<string | void>;
 }
 
 export function Form({
@@ -477,9 +528,11 @@ export function Form({
   const [editing, setEditing] = useState<string | null>(null);
   const [backup, setBackup] = useState("");
   const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
   const { rows, columns } = useTerminal();
   const hint = editing ? EDIT_HINT : NAV_HINT;
-  const head = useChrome() + 2 + (error ? textRows(`✗ ${error}`, columns) : 0);
+  const head =
+    useChrome() + 2 + (error ? textRows(`✗ ${error}`, columns) : 0) + (busy ? 1 : 0);
   const { reserved, showNote, showHint } = chromeFor({ rows, columns, head, hint, note });
 
   useInput(
@@ -492,9 +545,26 @@ export function Form({
     { isActive: editing !== null },
   );
 
+  const setField = (k: string, val: string) => setV((p) => ({ ...p, [k]: val }));
+
   const items: MenuItem[] = [
-    ...fields.map(
-      (f): MenuItem => ({
+    ...fields.map((f): MenuItem => {
+      if (f.options?.length) {
+        const opts = f.options;
+        const cycle = (d: 1 | -1) => {
+          const i = Math.max(0, opts.indexOf(v[f.key] ?? ""));
+          setField(f.key, opts[(((i + d) % opts.length) + opts.length) % opts.length]!);
+          setError("");
+        };
+        return {
+          label: f.label,
+          value: v[f.key] ? <Text>{v[f.key]}</Text> : <Text dimColor>- not set -</Text>,
+          onSelect: () => cycle(1),
+          onLeft: () => cycle(-1),
+          onRight: () => cycle(1),
+        };
+      }
+      return {
         label: f.label,
         value:
           editing === f.key ? (
@@ -507,21 +577,29 @@ export function Form({
           ) : v[f.key] ? (
             <Text>{f.secret ? maskSecret(v[f.key]!) : v[f.key]}</Text>
           ) : (
-            <Text dimColor>— not set —</Text>
+            <Text dimColor>- not set -</Text>
           ),
         onSelect: () => {
           setBackup(v[f.key] ?? "");
           setEditing(f.key);
           setError("");
         },
-      }),
-    ),
+      };
+    }),
     ...actions.map(
       (a): MenuItem => ({
         label: a.label,
         onSelect: () => {
-          const r = a.run(v);
-          setError(typeof r === "string" ? r : "");
+          if (busy) return;
+          const r = a.run(v, setField);
+          if (r instanceof Promise) {
+            setBusy(true);
+            setError("");
+            r.then(
+              (m) => setError(typeof m === "string" ? m : ""),
+              (e) => setError((e as Error).message),
+            ).finally(() => setBusy(false));
+          } else setError(typeof r === "string" ? r : "");
         },
       }),
     ),
@@ -541,6 +619,7 @@ export function Form({
           reserved={reserved}
         />
       </Box>
+      {busy ? <Text dimColor>working…</Text> : null}
       {error ? <Text bold>✗ {error}</Text> : null}
       {showNote ? <Hint>{note}</Hint> : null}
       {showHint ? <Hint>{hint}</Hint> : null}
@@ -583,7 +662,6 @@ function ProviderForm({
     if (!official) {
       if (!/^https?:\/\/\S+$/.test(f.baseUrl.trim()))
         return "Base URL must start with http:// or https://";
-      if (!f.apiKey.trim()) return "Enter an API key";
     }
     onSave(f);
   };
@@ -602,7 +680,7 @@ function ProviderForm({
       note={
         official
           ? "Empty = the alias points at the built-in model. All empty + Save = full reset."
-          : "An empty alias stays built-in (claude-*), and a third-party server may not know that ID — set Sonnet/Opus/Haiku."
+          : "An empty alias stays built-in (claude-*), and a third-party server may not know that ID - set Sonnet/Opus/Haiku."
       }
     />
   );
@@ -616,6 +694,10 @@ function PickerScreen({
   replace,
   importable,
   restricted,
+  router,
+  setRouter,
+  bind,
+  currentName,
   save,
   notify,
   onBack,
@@ -624,6 +706,12 @@ function PickerScreen({
   replace: boolean;
   importable: PickerEntry[];
   restricted: boolean;
+  router: RouterConfig;
+  setRouter: (next: RouterConfig) => boolean;
+  /** the router is on: models are bound to router providers ("id,model") */
+  bind: boolean;
+  /** name of the direct provider, used while the router is off */
+  currentName: string;
   save: (options: PickerEntry[], replace: boolean, msg: string) => void;
   notify: (ok: boolean, text: string) => void;
   onBack: () => void;
@@ -632,11 +720,28 @@ function PickerScreen({
   // measured before the early return below, and used only by the list branch
   const { rows, columns } = useTerminal();
   const chrome = useChrome();
+  const providers = router.providers;
+  const bindable = bind && providers.length > 0;
 
   if (edit) {
     const idx = edit.index;
     const cur = idx === null ? undefined : options[idx];
     const close = () => setEdit(null);
+
+    const sp = cur ? splitModel(cur.model, bindable ? providers : []) : { id: "", provider: undefined };
+    const activeP =
+      providers.find((p) => p.id === readActiveId()) ??
+      providers.find((p) => p.id === router.active) ??
+      providers[0];
+    const defProv = bindable ? (sp.provider ?? activeP) : undefined;
+    const provNames = bindable ? providers.map((p) => provLabel(p, providers)) : [currentName];
+
+    const pick = (v: Record<string, string>) =>
+      bindable ? providers.find((p) => provLabel(p, providers) === v.provider) : undefined;
+    const bare = (v: Record<string, string>, prov: RouterProvider) => {
+      const id = (v.model ?? "").trim();
+      return strip1m(id.startsWith(`${prov.id},`) ? id.slice(prov.id.length + 1) : id);
+    };
 
     const move = (d: -1 | 1) => {
       if (idx === null) return;
@@ -652,14 +757,53 @@ function PickerScreen({
       {
         label: "✔ Save",
         run: (v) => {
-          if (!v.model?.trim()) return "Specify model (a model ID or an alias)";
+          const id = (v.model ?? "").trim();
+          if (!id) return "Specify model (a model ID or an alias)";
+          const prov = pick(v);
+          if (bindable && !prov) return "Pick a provider";
+          const ctxStr = (v.context ?? "").trim();
+          if (!/^\d*$/.test(ctxStr)) return "Context window: digits only";
+
+          const entry: PickerEntry = {
+            model: prov ? `${prov.id},${bare(v, prov)}${router.suffix1m ? "[1m]" : ""}` : id,
+          };
+          if (v.label?.trim()) entry.label = v.label.trim();
+          const ctxVal = prov ? Number(prov.contexts[bare(v, prov)]) : 0;
+          entry.description = prov ? `${prov.name}${ctxVal > 0 ? ` · ${fmtTokens(ctxVal)}` : ""}` : currentName;
+
+          if (prov) {
+            const contexts = { ...prov.contexts };
+            if (ctxStr) contexts[bare(v, prov)] = ctxStr;
+            else delete contexts[bare(v, prov)];
+            const ok = setRouter({
+              ...router,
+              providers: providers.map((p) => (p.id === prov.id ? { ...p, contexts } : p)),
+            });
+            if (!ok) return "Could not write router.json";
+          }
+
           const next = [...options];
-          if (idx === null) next.push(cleanEntry(v));
-          else next[idx] = cleanEntry(v);
+          if (idx === null) next.push(entry);
+          else next[idx] = entry;
           save(next, replace, idx === null ? "Model added to /model" : "Row updated");
           close();
         },
       },
+      ...(bindable
+        ? [
+            {
+              label: "⟳ Ask provider for context window",
+              run: async (v: Record<string, string>, set: (k: string, val: string) => void) => {
+                const prov = pick(v);
+                const id = prov ? bare(v, prov) : "";
+                if (!prov || !id) return "Specify the model and the provider first";
+                const n = await fetchContextWindow(prov, id);
+                if (!n) return "The provider does not report it - enter the number by hand";
+                set("context", String(n));
+              },
+            } satisfies FormAction,
+          ]
+        : []),
       ...(idx !== null
         ? [
             { label: "↑ Up", run: () => move(-1) },
@@ -677,30 +821,34 @@ function PickerScreen({
       { label: "← Back", run: close },
     ];
 
+    const fields: FieldDef[] = [
+      { key: "model", label: "Model ID / alias" },
+      { key: "label", label: "Name in the list (label)" },
+      { key: "provider", label: "Provider", options: provNames },
+      ...(bindable ? [{ key: "context", label: "Context window (tokens, empty = auto)" }] : []),
+    ];
+
     return (
       <Form
         key={idx ?? "new"}
         title={idx === null ? "New model in /model" : "Row in /model"}
-        fields={[
-          { key: "model", label: "Model ID / alias" },
-          { key: "label", label: "Name in the list (label)" },
-          { key: "description", label: "Description (optional)" },
-        ]}
+        fields={fields}
         initial={{
-          model: cur?.model ?? "",
+          model: sp.id,
           label: cur?.label ?? "",
-          description: cur?.description ?? "",
+          provider: bindable ? (defProv ? provLabel(defProv, providers) : "") : currentName,
+          context: defProv?.contexts[sp.id] ?? "",
         }}
         onBack={close}
         actions={actions}
-        note="label only changes the caption — whatever is in Model ID is what runs."
+        note="Provider is where the router sends this model (shown as its description in /model). Context window empty = the router asks the provider; the number is what Claude Code's meter and auto-compact are scaled to."
       />
     );
   }
 
   const toggleReplace = () => {
     if (options.length === 0) return notify(false, "Add at least one model first");
-    // the flag itself shows the new state — no notification needed
+    // the flag itself shows the new state - no notification needed
     save(options, !replace, "");
   };
 
@@ -712,13 +860,16 @@ function PickerScreen({
       onLeft: toggleReplace,
       onRight: toggleReplace,
     },
-    ...options.map(
-      (o, i): MenuItem => ({
+    ...options.map((o, i): MenuItem => {
+      const s = splitModel(o.model, providers);
+      const name = s.provider?.name ?? o.description ?? "";
+      const ctx = s.provider ? Number(s.provider.contexts[s.id]) : 0;
+      return {
         label: `${i + 1}. ${o.label || o.model}`,
-        value: o.label ? o.model : undefined,
+        value: [name, ctx > 0 ? fmtTokens(ctx) : ""].filter(Boolean).join(" · ") || undefined,
         onSelect: () => setEdit({ index: i }),
-      }),
-    ),
+      };
+    }),
     { label: "+ Add model", onSelect: () => setEdit({ index: null }) },
     ...(importable.length
       ? [
@@ -768,10 +919,18 @@ function PickerScreen({
 function Settings({
   env,
   apply,
+  router,
+  onMaxContext,
+  onHideLogin,
+  onSuffix1m,
   onBack,
 }: {
   env: Env;
   apply: (changes: Record<string, string | null>, msg: string) => void;
+  router: RouterConfig;
+  onMaxContext: (text: string) => void;
+  onHideLogin: () => void;
+  onSuffix1m: () => void;
   onBack: () => void;
 }) {
   const [editing, setEditing] = useState<string | null>(null);
@@ -779,7 +938,7 @@ function Settings({
   const { rows, columns } = useTerminal();
   const hint = editing
     ? "Digits only · empty = default · " + EDIT_HINT
-    : "↑↓ select · ←/→/Enter toggle · Enter on a number — edit · Esc back";
+    : "↑↓ select · ←/→/Enter toggle · Enter on a number - edit · Esc back";
   const { reserved, showHint } = chromeFor({
     rows,
     columns,
@@ -813,6 +972,42 @@ function Settings({
       const toggle = () => apply({ [s.key]: on ? null : "1" }, `${s.label}: ${on ? "off" : "on"}`);
       return { label: s.label, value: <Flag on={on} />, onSelect: toggle, onLeft: toggle, onRight: toggle };
     }),
+    {
+      label: "Hide “Not logged in” notice",
+      value: <Flag on={router.hideLogin} />,
+      onSelect: onHideLogin,
+      onLeft: onHideLogin,
+      onRight: onHideLogin,
+    },
+    {
+      label: "1M suffix in /model (Beta)",
+      value: <Flag on={router.suffix1m} />,
+      onSelect: onSuffix1m,
+      onLeft: onSuffix1m,
+      onRight: onSuffix1m,
+    },
+    {
+      label: "Max context, all models",
+      value:
+        editing === "maxContext" ? (
+          <TextInput
+            value={draft}
+            onChange={(x) => setDraft(x.replace(/\D/g, ""))}
+            onSubmit={() => {
+              onMaxContext(draft);
+              setEditing(null);
+            }}
+          />
+        ) : router.maxContext ? (
+          <Text>{router.maxContext} tokens</Text>
+        ) : (
+          <Text dimColor>no cap</Text>
+        ),
+      onSelect: () => {
+        setDraft(router.maxContext ? String(router.maxContext) : "");
+        setEditing("maxContext");
+      },
+    },
     ...NUM_SETTINGS.map(
       (s): MenuItem => ({
         label: s.label,
@@ -869,7 +1064,7 @@ export function ViewScreen({ cfg, onBack }: { cfg: Json; onBack: () => void }) {
   const keys = Object.keys(env);
   const picker = readPicker(cfg);
   const head = useChrome() + 2; // the "env in …" title and the blank under it
-  const { reserved, showHint } = chromeFor({ rows, columns, head, hint: "Any key — back" });
+  const { reserved, showHint } = chromeFor({ rows, columns, head, hint: "Any key - back" });
 
   const room = Math.max(0, rows - reserved);
   const envSpace = Math.min(room, Math.max(1, Math.ceil(room / 2)));
@@ -908,7 +1103,7 @@ export function ViewScreen({ cfg, onBack }: { cfg: Json; onBack: () => void }) {
               {picker.options.slice(0, pickerFit.show).map((o, i) => (
                 <Text key={i} wrap="truncate-end">
                   {i + 1}. {o.model}
-                  {o.label ? <Text dimColor> — {o.label}</Text> : null}
+                  {o.label ? <Text dimColor> - {o.label}</Text> : null}
                 </Text>
               ))}
               {pickerFit.more > 0 && (
@@ -918,7 +1113,435 @@ export function ViewScreen({ cfg, onBack }: { cfg: Json; onBack: () => void }) {
           )}
         </Box>
       )}
-      {showHint ? <Hint>Any key — back</Hint> : null}
+      {showHint ? <Hint>Any key - back</Hint> : null}
+    </Box>
+  );
+}
+
+/* MARK: router (Claude Code -> local proxy -> any OpenAI-compatible provider)
+*/
+
+// everything the router takes over in settings.json while it is on
+const ROUTER_ENV = [...PROVIDER_ENV, "ANTHROPIC_API_KEY"];
+
+function routerEnvOn(cfg: Json, r: RouterConfig): { cfg: Json; backup: Record<string, string> } {
+  let backup: Record<string, string> | undefined = r.backup;
+  const next = withEnv(cfg, (env) => {
+    if (!backup) {
+      backup = {};
+      for (const k of ROUTER_ENV) if (typeof env[k] === "string") backup[k] = env[k]!;
+    }
+    for (const k of ROUTER_ENV) delete env[k];
+    env.ANTHROPIC_BASE_URL = routerUrl(r);
+    env.ANTHROPIC_AUTH_TOKEN = r.token;
+  });
+  return { cfg: next, backup: backup ?? {} };
+}
+
+function routerEnvOff(cfg: Json, r: RouterConfig): Json {
+  return withEnv(cfg, (env) => {
+    for (const k of ROUTER_ENV) delete env[k];
+    Object.assign(env, r.backup ?? {});
+  });
+}
+
+/** the provider of the model that was chosen last (falls back to the first/default one) */
+const activeOf = (r: RouterConfig, id = readActiveId()) =>
+  r.providers.find((p) => p.id === id) ??
+  r.providers.find((p) => p.id === r.active) ??
+  r.providers[0];
+
+interface Preset {
+  name: string;
+  baseUrl: string;
+  model?: string;
+  maxTokens?: string;
+}
+
+// any OpenAI-compatible endpoint works; these only save typing
+const PRESETS: Preset[] = [
+  { name: "OpenAI", baseUrl: "https://api.openai.com/v1" },
+  { name: "OpenRouter", baseUrl: "https://openrouter.ai/api/v1" },
+  { name: "DeepSeek", baseUrl: "https://api.deepseek.com/v1", model: "deepseek-chat", maxTokens: "8192" },
+  { name: "Groq", baseUrl: "https://api.groq.com/openai/v1" },
+  { name: "Together", baseUrl: "https://api.together.xyz/v1" },
+  { name: "Mistral", baseUrl: "https://api.mistral.ai/v1" },
+  { name: "Gemini", baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai" },
+  { name: "Ollama (local)", baseUrl: "http://localhost:11434/v1" },
+  { name: "LM Studio (local)", baseUrl: "http://localhost:1234/v1" },
+  { name: "Custom (OpenAI-compatible)", baseUrl: "" },
+];
+
+type RSub =
+  | { n: "home" }
+  | { n: "providers" }
+  | { n: "presets" }
+  | { n: "form"; id: string | null; preset?: Preset }
+  | { n: "log" };
+
+const ROUTER_NOTE =
+  "Claude Code -> router (127.0.0.1) -> your OpenAI-compatible provider, translated live. " +
+  "The active provider is the one the chosen model is bound to (pick it in /model; set the binding in Model list). " +
+  "Scale usage: Claude Code sees token usage relative to each model's real context window, so its meter and auto-compact follow the model. " +
+  "Restart Claude Code after turning the router on/off.";
+
+function LogScreen({ onBack }: { onBack: () => void }) {
+  useInput(() => onBack());
+  const { rows, columns } = useTerminal();
+  const { reserved, showHint } = chromeFor({
+    rows,
+    columns,
+    head: useChrome() + 2,
+    hint: "Any key - back",
+  });
+  const lines = readLog(Math.max(1, rows - reserved));
+  return (
+    <Box flexDirection="column">
+      <Text bold wrap="truncate-end">
+        Router log
+      </Text>
+      <Box marginTop={1} flexDirection="column">
+        {lines.length ? (
+          lines.map((l, i) => (
+            <Text key={i} wrap="truncate-end">
+              {l}
+            </Text>
+          ))
+        ) : (
+          <Text dimColor>(empty)</Text>
+        )}
+      </Box>
+      {showHint ? <Hint>Any key - back</Hint> : null}
+    </Box>
+  );
+}
+
+function RouterScreen({
+  router,
+  setRouter,
+  cfg,
+  commit,
+  notify,
+  onBack,
+}: {
+  router: RouterConfig;
+  setRouter: (next: RouterConfig) => boolean;
+  cfg: Json;
+  commit: (next: Json, msg: string) => boolean;
+  notify: (ok: boolean, text: string) => void;
+  onBack: () => void;
+}) {
+  const [sub, setSub] = useState<RSub>({ n: "home" });
+  const [alive, setAlive] = useState<boolean | null>(null);
+  const [activeId, setActiveId] = useState(() => readActiveId());
+  const [busy, setBusy] = useState(false);
+  const [editPort, setEditPort] = useState<string | null>(null);
+  const [auto, setAuto] = useState(() => autostartInstalled());
+  const { rows, columns } = useTerminal();
+  const chrome = useChrome();
+
+  useEffect(() => {
+    let on = true;
+    const tick = async () => {
+      const ok = await routerHealth(router.port);
+      if (on) {
+        setAlive(ok);
+        setActiveId(readActiveId());
+      }
+    };
+    void tick();
+    const t = setInterval(tick, 1500);
+    return () => {
+      on = false;
+      clearInterval(t);
+    };
+  }, [router.port]);
+
+  useInput(
+    (_, key) => {
+      if (key.escape) setEditPort(null);
+    },
+    { isActive: editPort !== null },
+  );
+
+  const run = async (job: () => Promise<void>) => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await job();
+    } catch (e) {
+      notify(false, (e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const turnOn = () =>
+    run(async () => {
+      if (!router.providers.length) return notify(false, "Add a provider first");
+      if (!router.providers.some((p) => p.id === router.active)) return notify(false, "Add a provider first");
+      notify(true, "Starting router…");
+      const on: RouterConfig = { ...router, enabled: true };
+      const env = routerEnvOn(cfg, on);
+      on.backup = env.backup;
+      if (!setRouter(on)) return; // router.json must exist before the process reads it
+      if (!commit(env.cfg, "")) {
+        setRouter(router); // roll back: settings.json was not touched
+        return;
+      }
+      installAutostart();
+      const ok = await startRouter(on);
+      setAuto(autostartInstalled());
+      notify(ok, ok ? "Router on - restart Claude Code to pick it up" : "Router did not start - see the log");
+    });
+
+  const turnOff = () =>
+    run(async () => {
+      notify(true, "Stopping router…");
+      if (!commit(routerEnvOff(cfg, router), "")) return; // settings first: never leave Claude Code on a dead port
+      setRouter({ ...router, enabled: false, backup: undefined });
+      await stopRouter(router);
+      removeAutostart();
+      setAuto(false);
+      notify(true, "Router off - previous provider settings restored");
+    });
+
+  const toggle = () => (router.enabled ? turnOff() : turnOn());
+
+  const restart = () =>
+    run(async () => {
+      if (!router.enabled) return notify(false, "Router is off - turn it on first");
+      await stopRouter(router);
+      const ok = await startRouter(router);
+      notify(ok, ok ? "Router restarted" : "Router did not start - see the log");
+    });
+
+  const applyPort = (text: string) =>
+    run(async () => {
+      const port = Number(text);
+      if (!Number.isInteger(port) || port < 1024 || port > 65535)
+        return notify(false, "Port must be 1024–65535");
+      if (port === router.port) return;
+      const next = { ...router, port };
+      if (!router.enabled) {
+        if (setRouter(next)) notify(true, `Port: ${port}`);
+        return;
+      }
+      await stopRouter(router);
+      const env = routerEnvOn(cfg, next);
+      if (!setRouter(next) || !commit(env.cfg, "")) return;
+      const ok = await startRouter(next);
+      notify(ok, ok ? `Port: ${port} - restart Claude Code` : "Router did not start - see the log");
+    });
+
+  const toggleScale = () => {
+    const scaleUsage = !router.scaleUsage;
+    if (setRouter({ ...router, scaleUsage }))
+      notify(true, `Scale usage to context window: ${scaleUsage ? "on" : "off"} - applies immediately`);
+  };
+
+  /* provider form */
+  if (sub.n === "form") {
+    const ex = sub.id ? router.providers.find((p) => p.id === sub.id) : undefined;
+    const pre = sub.preset;
+    const initial: Record<string, string> = {
+      name: ex?.name ?? (pre && !pre.name.startsWith("Custom") ? pre.name.replace(/ \(local\)$/, "") : ""),
+      baseUrl: ex?.baseUrl ?? pre?.baseUrl ?? "",
+      apiKey: ex?.apiKey ?? "",
+      model: ex?.models.model ?? "",
+      sonnet: ex?.models.sonnet ?? pre?.model ?? "",
+      opus: ex?.models.opus ?? pre?.model ?? "",
+      fable: ex?.models.fable ?? "",
+      haiku: ex?.models.haiku ?? pre?.model ?? "",
+      maxTokens: ex?.maxTokens ?? pre?.maxTokens ?? "",
+    };
+    const fields: FieldDef[] = [
+      { key: "name", label: "Name" },
+      { key: "baseUrl", label: "Base URL (up to /v1)" },
+      { key: "apiKey", label: "API key", secret: true },
+      { key: "model", label: "Primary model (fallback)" },
+      ...ALIASES.map((a) => ({
+        key: a.key as string,
+        label: `Alias: ${a.name}${a.key === "haiku" ? " (background tasks)" : ""}`,
+      })),
+      { key: "maxTokens", label: "Max output tokens (cap)" },
+    ];
+
+    const save = (v: Record<string, string>) => {
+      const t = (k: string) => (v[k] ?? "").trim();
+      if (!t("name")) return "Enter a name";
+      if (!/^https?:\/\/\S+$/.test(t("baseUrl"))) return "Base URL must start with http:// or https://";
+      const models: RouterModels = {
+        model: t("model"),
+        sonnet: t("sonnet"),
+        opus: t("opus"),
+        fable: t("fable"),
+        haiku: t("haiku"),
+      };
+      if (t("maxTokens") && !/^\d+$/.test(t("maxTokens"))) return "Max output tokens: digits only";
+
+      const p: RouterProvider = {
+        id: ex?.id ?? makeId(t("name"), router.providers.map((x) => x.id)),
+        name: t("name"),
+        baseUrl: t("baseUrl").replace(/\/+$/, ""),
+        apiKey: t("apiKey"),
+        maxTokens: t("maxTokens"),
+        models,
+        contexts: ex?.contexts ?? {},
+      };
+      const providers = ex
+        ? router.providers.map((x) => (x.id === ex.id ? p : x))
+        : [...router.providers, p];
+      // the first provider is the fallback; afterwards the chosen model decides
+      const active = router.active || p.id;
+      if (!setRouter({ ...router, providers, active })) return "Could not write router.json";
+
+      // the /model rows of this provider carry its name as the description
+      if (ex && ex.name !== p.name) {
+        const mp = readPicker(cfg);
+        const upd = mp.options.map((o) =>
+          o.model.startsWith(`${ex.id},`) ? { ...o, description: p.name } : o,
+        );
+        commit(writePicker(cfg, upd, mp.replace), "");
+      }
+      notify(true, ex ? `Saved: ${p.name}` : `Provider added: ${p.name} (id: ${p.id})`);
+      setSub({ n: "providers" });
+    };
+
+    const del = () => {
+      if (!ex) return;
+      const left = router.providers.filter((x) => x.id !== ex.id);
+      if (router.enabled && left.length === 0) return "Turn the router off before deleting the last provider";
+      setRouter({
+        ...router,
+        providers: left,
+        active: router.active === ex.id ? (left[0]?.id ?? "") : router.active,
+      });
+      // drop this provider's rows from /model
+      const mp = readPicker(cfg);
+      const kept = mp.options.filter((o) => !o.model.startsWith(`${ex.id},`));
+      if (kept.length !== mp.options.length) commit(writePicker(cfg, kept, mp.replace && kept.length > 0), "");
+      notify(true, `Deleted: ${ex.name}`);
+      setSub({ n: "providers" });
+    };
+
+    return (
+      <Form
+        key={sub.id ?? "new"}
+        title={ex ? `Router · ${ex.name}  (id: ${ex.id})` : "Router · new provider"}
+        menuKey="rform"
+        fields={fields}
+        initial={initial}
+        onBack={() => setSub({ n: "providers" })}
+        actions={[
+          { label: "✔ Save", run: save },
+          ...(ex ? [{ label: "✖ Delete provider", run: del }] : []),
+          { label: "← Cancel", run: () => setSub({ n: "providers" }) },
+        ]}
+        note="Base URL is the OpenAI-compatible root, e.g. https://api.openai.com/v1. Empty alias = Primary model. Max output tokens caps what Claude Code asks for (DeepSeek chat: 8192). The context window of each model is set in Model list in /model."
+      />
+    );
+  }
+
+  if (sub.n === "log") return <LogScreen onBack={() => setSub({ n: "home" })} />;
+
+  /* menus */
+  const active = activeOf(router, activeId);
+  const back = () => setSub({ n: sub.n === "presets" ? "providers" : "home" });
+
+  let title = "Router";
+  let items: MenuItem[];
+  let note: string | undefined;
+  let hint = NAV_HINT;
+  let head = chrome + 2;
+
+  if (sub.n === "presets") {
+    title = "Add provider - pick a template";
+    items = [
+      ...PRESETS.map((pr): MenuItem => ({
+        label: pr.name,
+        value: pr.baseUrl || undefined,
+        onSelect: () => setSub({ n: "form", id: null, preset: pr }),
+      })),
+      { label: "← Back", onSelect: back },
+    ];
+  } else if (sub.n === "providers") {
+    title = "Router providers";
+    items = [
+      ...router.providers.map((p): MenuItem => ({
+        label: `${p.id === active?.id ? "● " : "  "}${p.name}`,
+        value: p.baseUrl,
+        onSelect: () => setSub({ n: "form", id: p.id }),
+      })),
+      { label: "+ Add provider", onSelect: () => setSub({ n: "presets" }) },
+      { label: "← Back", onSelect: () => setSub({ n: "home" }) },
+    ];
+    hint = `● - provider of the chosen model · ${NAV_HINT}`;
+  } else {
+    const status = `${alive === null ? "…" : alive ? "● running" : "○ stopped"} · 127.0.0.1:${router.port}${auto ? " · autostart" : ""}`;
+    note = ROUTER_NOTE;
+    items = [
+      { label: "Restart", value: status, onSelect: restart },
+      {
+        label: "Router",
+        value: busy ? <Text dimColor>working…</Text> : <Flag on={router.enabled} />,
+        onSelect: toggle,
+        onLeft: toggle,
+        onRight: toggle,
+      },
+      {
+        label: "Scale usage to context",
+        value: <Flag on={router.scaleUsage} />,
+        onSelect: toggleScale,
+        onLeft: toggleScale,
+        onRight: toggleScale,
+      },
+      {
+        label: "Providers",
+        value: String(router.providers.length),
+        onSelect: () => setSub({ n: "providers" }),
+      },
+      {
+        label: "Port",
+        value:
+          editPort !== null ? (
+            <TextInput
+              value={editPort}
+              onChange={(x) => setEditPort(x.replace(/\D/g, ""))}
+              onSubmit={() => {
+                const v = editPort;
+                setEditPort(null);
+                void applyPort(v);
+              }}
+            />
+          ) : (
+            String(router.port)
+          ),
+        onSelect: () => setEditPort(String(router.port)),
+      },
+      { label: "View log", onSelect: () => setSub({ n: "log" }) },
+      { label: "← Back", onSelect: onBack },
+    ];
+    hint = editPort !== null ? `Digits only · ${EDIT_HINT}` : "Enter/←/→ toggle or change · Enter on Status - restart · Esc back";
+  }
+
+  const { reserved, showNote, showHint } = chromeFor({ rows, columns, head, hint, note });
+  return (
+    <Box flexDirection="column">
+      <Text bold wrap="truncate-end">
+        {title}
+      </Text>
+      <Box marginTop={1}>
+        <Menu
+          items={items}
+          onBack={sub.n === "home" ? onBack : back}
+          isActive={editPort === null}
+          cursorKey={`router:${sub.n}`}
+          reserved={reserved}
+        />
+      </Box>
+      {showNote ? <Hint>{note}</Hint> : null}
+      {showHint ? <Hint>{hint}</Hint> : null}
     </Box>
   );
 }
@@ -928,21 +1551,23 @@ export function ViewScreen({ cfg, onBack }: { cfg: Json; onBack: () => void }) {
 
 type Screen =
   | { name: "main" }
+  | { name: "router" }
   | { name: "providers" }
   | { name: "form"; provider: Provider }
   | { name: "picker" }
   | { name: "settings" }
   | { name: "view" };
 
-export function App({ initial }: { initial: Json }) {
+export function App({ initial, routerInitial }: { initial: Json; routerInitial?: RouterConfig }) {
   const { exit } = useApp();
   const [cfg, setCfg] = useState<Json>(initial);
+  const [router, setRouterState] = useState<RouterConfig>(() => routerInitial ?? loadRouter());
   const [screen, setScreen] = useState<Screen>({ name: "main" });
   const [status, setStatus] = useState<{ ok: boolean; text: string } | null>(null);
   const { rows, columns } = useTerminal();
   const chrome = 3 + (status ? 1 + textRows(status.text, columns) : 0);
   const mainHint = "↑↓ select · →/Enter open · Ctrl+C quit";
-  const providersHint = `● — active provider · ${NAV_HINT}`;
+  const providersHint = `● - active provider · ${NAV_HINT}`;
   const mainChrome = chromeFor({ rows, columns, head: chrome, hint: mainHint });
   const provChrome = chromeFor({ rows, columns, head: chrome + 2, hint: providersHint });
 
@@ -952,13 +1577,28 @@ export function App({ initial }: { initial: Json }) {
   const go = (s: Screen) => setScreen(s);
   const home = () => go({ name: "main" });
 
-  const commit = (next: Json, msg: string) => {
+  const commit = (next: Json, msg: string): boolean => {
     try {
+      // keep the login helper in step with the token (router on/off changes it)
+      if (loadRouter().hideLogin) next = withLoginHelper(next, true);
       saveConfig(next);
       setCfg(next);
       setStatus(msg ? { ok: true, text: `✓ ${msg}` } : null);
+      return true;
     } catch (e) {
       setStatus({ ok: false, text: `✗ Write error: ${(e as Error).message}` });
+      return false;
+    }
+  };
+
+  const setRouter = (next: RouterConfig): boolean => {
+    try {
+      saveRouter(next);
+      setRouterState(next);
+      return true;
+    } catch (e) {
+      setStatus({ ok: false, text: `✗ Router config write error: ${(e as Error).message}` });
+      return false;
     }
   };
 
@@ -974,21 +1614,76 @@ export function App({ initial }: { initial: Json }) {
     );
 
   // models from the current aliases that are not in /model yet
+  // (with the router on, aliases live in router providers and are addressed as "id,model")
   const importable: PickerEntry[] = (() => {
-    const seen = new Set(picker.options.map((o) => o.model));
-    const src: [string, string | undefined][] = [
-      ["Primary", env.ANTHROPIC_MODEL],
-      ...ALIASES.map((a): [string, string | undefined] => [a.name, env[a.env]]),
-    ];
+    const seen = new Set(picker.options.map((o) => strip1m(o.model)));
+    const cands: { name: string; model?: string; from: string }[] = [];
+    if (router.enabled) {
+      for (const p of router.providers) {
+        const m = p.models;
+        cands.push({ name: "Primary", model: m.model && `${p.id},${m.model}`, from: p.name });
+        for (const a of ALIASES)
+          cands.push({ name: a.name, model: m[a.key] && `${p.id},${m[a.key]}`, from: p.name });
+      }
+    } else {
+      cands.push({ name: "Primary", model: env.ANTHROPIC_MODEL, from: current.name });
+      for (const a of ALIASES) cands.push({ name: a.name, model: env[a.env], from: current.name });
+    }
     const out: PickerEntry[] = [];
-    for (const [name, model] of src) {
-      if (model && !seen.has(model)) {
-        seen.add(model);
-        out.push({ model, label: `${name} · ${current.name}` });
+    for (const c of cands) {
+      if (c.model && !seen.has(c.model)) {
+        seen.add(c.model);
+        const s = splitModel(c.model, router.providers);
+        const ctx = s.provider ? Number(s.provider.contexts[s.id]) : 0;
+        out.push({
+          model: router.enabled && router.suffix1m ? `${c.model}[1m]` : c.model,
+          label: `${c.name} · ${c.from}`,
+          description: `${c.from}${ctx > 0 ? ` · ${fmtTokens(ctx)}` : ""}`,
+        });
       }
     }
     return out;
   })();
+
+  // (Beta) [1m] on every /model row bound to a router provider
+  const toggleSuffix1m = () => {
+    const on = !router.suffix1m;
+    const mp = readPicker(cfg);
+    const rows = mp.options.map((o) => {
+      const s = splitModel(o.model, router.providers);
+      return s.provider ? { ...o, model: `${s.provider.id},${s.id}${on ? "[1m]" : ""}` } : o;
+    });
+    if (!setRouter({ ...router, suffix1m: on })) return;
+    if (rows.length) commit(writePicker(cfg, rows, mp.replace), "");
+    setStatus({
+      ok: true,
+      text: `✓ 1M suffix (Beta): ${on ? "on" : "off"} - restart Claude Code and pick the model in /model again`,
+    });
+  };
+
+  const toggleHideLogin = () => {
+    const on = !router.hideLogin;
+    if (!setRouter({ ...router, hideLogin: on })) return;
+    commit(
+      withLoginHelper(cfg, on),
+      on ? "“Not logged in” notice hidden - restart Claude Code" : "Login helper removed - restart Claude Code",
+    );
+  };
+
+  const setMaxContext = (text: string) => {
+    const n = Number(text);
+    if (text && n < 1024) {
+      setStatus({ ok: false, text: "✗ Max context must be at least 1024 tokens" });
+      return;
+    }
+    if (setRouter({ ...router, maxContext: text ? n : 0 }))
+      setStatus({
+        ok: true,
+        text: text
+          ? `✓ Max context: ${n} tokens for every model${router.scaleUsage ? "" : " (needs «Scale usage» in Router)"}`
+          : "✓ Max context: no cap",
+      });
+  };
 
   let body: ReactNode;
 
@@ -999,11 +1694,17 @@ export function App({ initial }: { initial: Json }) {
           cursorKey="main"
           reserved={mainChrome.reserved}
           items={[
-            { label: "Provider and model aliases", value: current.name, onSelect: () => go({ name: "providers" }) },
-            { label: "Model list in /model", value: `${picker.options.length} items`, onSelect: () => go({ name: "picker" }) },
-            { label: "Settings", onSelect: () => go({ name: "settings" }) },
+            {
+              label: "Router",
+              value: router.enabled
+                ? `● on · ${activeOf(router)?.name ?? "no provider"}`
+                : "off",
+              onSelect: () => go({ name: "router" }),
+            },
+            { label: "Direct Provider", value: router.enabled ? "via Router" : current.name, onSelect: () => go({ name: "providers" }) },
+            { label: "Models (/models)", value: `${picker.options.length} items`, onSelect: () => go({ name: "picker" }) },
+            { label: "Settings (for claude)", onSelect: () => go({ name: "settings" }) },
             { label: "Show current config", onSelect: () => go({ name: "view" }) },
-            { label: "Quit", onSelect: exit },
           ]}
         />
         {mainChrome.showHint ? <Hint>{mainHint}</Hint> : null}
@@ -1043,6 +1744,11 @@ export function App({ initial }: { initial: Json }) {
         initial={isCurrent ? { ...readForm(env), baseUrl: env.ANTHROPIC_BASE_URL ?? p.baseUrl } : preset}
         onCancel={() => go({ name: "providers" })}
         onSave={(v) => {
+          if (router.enabled) {
+            setStatus({ ok: false, text: "✗ Router is on and owns ANTHROPIC_BASE_URL - turn it off first" });
+            home();
+            return;
+          }
           const reset =
             p.kind === "official" && !v.model && !v.sonnet && !v.opus && !v.fable && !v.haiku;
           commit(
@@ -1060,13 +1766,38 @@ export function App({ initial }: { initial: Json }) {
         replace={picker.replace}
         importable={importable}
         restricted={Array.isArray(cfg.availableModels)}
+        router={router}
+        setRouter={setRouter}
+        bind={router.enabled}
+        currentName={current.name}
         save={(options, replace, msg) => commit(writePicker(cfg, options, replace), msg)}
         notify={(ok, text) => setStatus({ ok, text: `${ok ? "✓" : "✗"} ${text}` })}
         onBack={home}
       />
     );
+  } else if (screen.name === "router") {
+    body = (
+      <RouterScreen
+        router={router}
+        setRouter={setRouter}
+        cfg={cfg}
+        commit={commit}
+        notify={(ok, text) => setStatus({ ok, text: `${ok ? "✓" : "✗"} ${text}` })}
+        onBack={home}
+      />
+    );
   } else if (screen.name === "settings") {
-    body = <Settings env={env} apply={applyEnv} onBack={home} />;
+    body = (
+      <Settings
+        env={env}
+        apply={applyEnv}
+        router={router}
+        onMaxContext={setMaxContext}
+        onHideLogin={toggleHideLogin}
+        onSuffix1m={toggleSuffix1m}
+        onBack={home}
+      />
+    );
   } else {
     body = <ViewScreen cfg={cfg} onBack={home} />;
   }
@@ -1092,17 +1823,21 @@ export function App({ initial }: { initial: Json }) {
 /* MARK: entry point
 */
 
-const ALT_ENTER = "\x1b[?1049h\x1b[2J\x1b[H"; // alternate screen + clear home
-const ALT_LEAVE = "\x1b[?1049l"; // give the terminal back the way we found it
+// alternate screen + clear home; DEC 1007 off, otherwise terminals turn the mouse wheel
+const ALT_ENTER = "\x1b[?1049h\x1b[?1007l\x1b[2J\x1b[H";
+const ALT_LEAVE = "\x1b[?1007h\x1b[?1049l";
 
-if (import.meta.main) {
+if (import.meta.main && argv.includes("--router")) {
+  // headless proxy: started hidden by the configurator / Windows autostart
+  runRouter();
+} else if (import.meta.main) {
   let initial: Json = {};
   try {
     initial = loadConfig();
   } catch (e) {
     console.error(
       `Failed to parse ${CONFIG_PATH}: ${(e as Error).message}\n` +
-        "Fix the file by hand — the app will not overwrite anything.",
+        "Fix the file by hand - the app will not overwrite anything.",
     );
     process.exit(1);
   }
