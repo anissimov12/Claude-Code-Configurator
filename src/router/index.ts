@@ -1,11 +1,4 @@
-/* Claude Code ⇄ OpenAI-compatible proxy router.
- *
- * Claude Code  --(Anthropic /v1/messages)-->  this router  --(OpenAI /chat/completions)-->  provider
- *
- * The same binary runs in two modes:
- *   claude-config            - the configurator (TUI)
- *   claude-config --router   - the headless proxy (started hidden, autostarts on Windows)
- */
+/* src/router/index.ts (Main Router Script) */
 import { homedir } from "node:os";
 import { join } from "node:path";
 import {
@@ -21,6 +14,14 @@ import {
 } from "node:fs";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
+import {
+  handleWebSearch,
+  isWebSearchRequest,
+  parseWebSearch,
+  type WebSearchConfig,
+} from "./websearch";
+
+export * from "./websearch";
 
 type AnyObj = Record<string, any>;
 
@@ -98,6 +99,8 @@ export interface RouterConfig {
   logSystemPrompts: boolean;
   /** tools that are NOT forwarded to the model (Claude Code never sees them as unavailable, the model just cannot call them) */
   disabledTools: string[];
+  /** WebSearch hook: Claude Code's web_search server-tool calls are answered via a search provider */
+  webSearch: WebSearchConfig;
   providers: RouterProvider[];
   /** settings.json env values that were replaced while the router is on */
   backup?: Record<string, string>;
@@ -162,8 +165,9 @@ export function loadRouter(): RouterConfig {
     maxContext: Number(raw.maxContext) >= 1024 ? Math.floor(Number(raw.maxContext)) : 0,
     hideLogin: raw.hideLogin === true,
     suffix1m: raw.suffix1m === true,
-    logSystemPrompts: raw.logSystemPrompts !== false, // on by default
-    disabledTools: parseNames(raw.disabledTools),
+    logSystemPrompts: raw.logSystemPrompts === true, // on by default
+    disabledTools: parseNames(raw.disabledTools).filter((n) => !isServerSearchTool(n)),
+    webSearch: parseWebSearch(raw.webSearch),
     providers,
     backup: raw.backup && typeof raw.backup === "object" ? raw.backup : undefined,
   };
@@ -300,30 +304,38 @@ export const KNOWN_TOOLS: Record<string, { group: string; hint: string }> = {
   ReportFindings: { group: "Other", hint: "code-review reports" },
 };
 
-/** "Lean" preset: tools a typical session never needs, each costs 0.5-4k tokens per request */
 export const LEAN_DISABLED = [
-  "Workflow",
-  "ScheduleWakeup",
-  "CronCreate",
-  "CronDelete",
-  "CronList",
-  "EnterWorktree",
-  "ExitWorktree",
-  "ReportFindings",
-  "SendMessage",
-  "TaskOutput",
-  "NotebookEdit",
-  "WebSearch",
-  "EnterPlanMode",
-  "ExitPlanMode",
+  "Workflow",           // very hight by tokens tool
+  "ScheduleWakeup",     // doens't nedeed
+  "CronCreate",         // is rarely used
+  "CronDelete",         // is rarely used
+  "CronList",           // is rarely used
+  "EnterWorktree",      // is rarely used
+  "ExitWorktree",       // is rarely used
+  "ReportFindings",     // in Custom API useless
+  "SendMessage",        // is rarely used
+  "TaskOutput",         // is rarely used
+  "NotebookEdit",       // is rarely used
+  // "EnterPlanMode",   // needed for Agent
+  // "ExitPlanMode",    // this too
+  "AskUserQuestion",    // it’s a questionable tool, if you use Planning, enable it.
+  // "WebSearch",       // Add WebSearch Hook, without /mcp, for token economy
 ];
 
 const toolName = (t: any) => str(t?.name ?? t?.type).trim();
 
+/**
+ * Anthropic server-side search tool (`web_search_20250305`, name "web_search") of Claude Code's
+ * nested WebSearch call. It is not a tool the model can be given or denied, so it never belongs
+ * in the catalog or the "Claude Tools Enable" list (the real tool there is "WebSearch").
+ */
+const isServerSearchTool = (name: string, t?: any) =>
+  name === "web_search" || /^web_search/i.test(str(t?.type));
+
 /** one tool definition of an Anthropic request -> name + sizes */
 export function parseTool(t: any): ToolInfo | null {
   const name = toolName(t);
-  if (!name) return null;
+  if (!name || isServerSearchTool(name, t)) return null;
   let schemaChars = 0;
   try {
     schemaChars = JSON.stringify(t?.input_schema ?? {}).length;
@@ -455,8 +467,10 @@ export function toolEntries(cat: ToolCatalog, disabled: string[]): ToolEntry[] {
     const i = order.indexOf(n);
     return i < 0 ? order.length : i;
   };
+  // also drops an entry that an older version already wrote to tools-catalog.json / router.json
   const names = new Set([...order, ...Object.keys(cat), ...disabled]);
   return [...names]
+    .filter((name) => !isServerSearchTool(name))
     .map((name): ToolEntry => {
       const k = KNOWN_TOOLS[name];
       const c = cat[name];
@@ -1209,6 +1223,15 @@ async function handleMessages(req: Request, cfg: RouterConfig): Promise<Response
   }
 
   const incoming = str(body.model);
+
+  // WebSearch hook: the nested web_search call never reaches the LLM provider,
+  // a search provider answers it in the Anthropic server-tool format
+  if (cfg.webSearch.enabled && isWebSearchRequest(body)) {
+    const ac = new AbortController();
+    req.signal.addEventListener("abort", () => ac.abort());
+    return handleWebSearch(body, incoming, cfg.webSearch, ac.signal, log);
+  }
+
   const target = resolveModel(cfg, incoming, lastProvider);
   if (!target) return errorResponse(400, "Router has no providers - add one in claude-config");
   const { provider, model } = target;

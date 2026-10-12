@@ -1,17 +1,10 @@
 #!/usr/bin/env bun
+/* src/cli/app.tsx (main TUI (React/Ink base), point)*/
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import { render, Box, Text, Spacer, useApp, useInput, useStdout } from "ink";
 import TextInput from "ink-text-input";
-import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
 import {
-  copyFileSync,
   existsSync,
-  mkdirSync,
-  readFileSync,
-  renameSync,
-  writeFileSync,
-  writeSync,
 } from "node:fs";
 import {
   autostartInstalled,
@@ -34,69 +27,18 @@ import {
   startRouter,
   stopRouter,
   SYSTEM_LOG_FILE,
+  pickSearchProvider,
+  runSearch,
+  SEARCH_KINDS,
+  SEARCH_KIND_INFO,
   type RouterConfig,
   type RouterModels,
   type RouterProvider,
-} from "./router";
+  type SearchKind,
+  type SearchProvider,
+} from "../router";
 
-/* MARK: cfg file
-*/
-
-type Json = Record<string, any>;
-type Env = Record<string, string>;
-
-// Another file: claude-config --file <path>
-const argv = process.argv.slice(2);
-const fileIdx = argv.indexOf("--file");
-const CONFIG_PATH =
-  fileIdx >= 0 && argv[fileIdx + 1]
-    ? resolve(argv[fileIdx + 1]!.replace(/^~/, homedir()))
-    : join(homedir(), ".claude", "settings.json");
-
-const APP_VERSION = "0.3.0"; // injected at build time via package.json version
-
-function loadConfig(): Json {
-  if (!existsSync(CONFIG_PATH)) return {};
-  const raw = readFileSync(CONFIG_PATH, "utf8").trim();
-  return raw ? JSON.parse(raw) : {};
-}
-
-function saveConfig(cfg: Json) {
-  mkdirSync(dirname(CONFIG_PATH), { recursive: true });
-  if (existsSync(CONFIG_PATH)) copyFileSync(CONFIG_PATH, CONFIG_PATH + ".bak");
-  const tmp = CONFIG_PATH + ".tmp";
-  writeFileSync(tmp, JSON.stringify(cfg, null, 2) + "\n");
-  renameSync(tmp, CONFIG_PATH);
-}
-
-function withEnv(cfg: Json, fn: (env: Env) => void): Json {
-  const next: Json = structuredClone(cfg);
-  const env: Env = { ...(next.env ?? {}) };
-  fn(env);
-  if (Object.keys(env).length) next.env = env;
-  else delete next.env;
-  return next;
-}
-
-function withLoginHelper(cfg: Json, on: boolean): Json {
-  const next: Json = structuredClone(cfg);
-  const r = loadRouter();
-  const viaRouter = next.env?.ANTHROPIC_BASE_URL === routerUrl(r);
-  const tok = viaRouter ? r.token : String(next.env?.ANTHROPIC_AUTH_TOKEN ?? "");
-  const safe = /^[\w.-]+$/.test(tok) ? tok : "claude-config";
-  if (on) {
-    next.apiKeyHelper = `echo ${safe}`;
-    if (viaRouter && next.env) {
-      delete next.env.ANTHROPIC_AUTH_TOKEN;
-      if (!Object.keys(next.env).length) delete next.env;
-    }
-  } else {
-    if (typeof next.apiKeyHelper === "string" && /^echo\s+[\w.-]+$/.test(next.apiKeyHelper))
-      delete next.apiKeyHelper;
-    if (viaRouter) next.env = { ...(next.env ?? {}), ANTHROPIC_AUTH_TOKEN: r.token };
-  }
-  return next;
-}
+import { APP_VERSION, CONFIG_PATH, loadConfig, saveConfig, withEnv, withLoginHelper, type Json, type Env } from "../config";
 
 /* MARK: model aliases
 */
@@ -1302,7 +1244,11 @@ type RSub =
   | { n: "presets" }
   | { n: "form"; id: string | null; preset?: Preset }
   | { n: "log" }
-  | { n: "tools" };
+  | { n: "tools" }
+  | { n: "search" }
+  | { n: "sprovs" }
+  | { n: "spresets" }
+  | { n: "sform"; id: string | null; kind?: SearchKind };
 
 const ROUTER_NOTE =
   "Claude Code -> router (127.0.0.1) -> your OpenAI-compatible provider, translated live. " +
@@ -1477,6 +1423,90 @@ function RouterScreen({
       );
   };
 
+  /* WebSearch hook: search provider form */
+  if (sub.n === "sform") {
+    const ws = router.webSearch;
+    const ex = sub.id ? ws.providers.find((p) => p.id === sub.id) : undefined;
+    const kind0: SearchKind = ex?.kind ?? sub.kind ?? "tavily";
+    const labels = SEARCH_KINDS.map((k) => SEARCH_KIND_INFO[k].label);
+    const kindOf = (label: string): SearchKind =>
+      SEARCH_KINDS.find((k) => SEARCH_KIND_INFO[k].label === label) ?? "tavily";
+    const initial: Record<string, string> = {
+      name: ex?.name ?? SEARCH_KIND_INFO[kind0].label.replace(/ \(.*\)$/, ""),
+      kind: SEARCH_KIND_INFO[kind0].label,
+      baseUrl: ex?.baseUrl ?? "",
+      apiKey: ex?.apiKey ?? "",
+      maxResults: ex?.maxResults ?? "",
+    };
+    const fields: FieldDef[] = [
+      { key: "name", label: "Name" },
+      { key: "kind", label: "Kind", options: labels },
+      { key: "baseUrl", label: "Base URL (empty = default of the kind)" },
+      { key: "apiKey", label: "API key", secret: true },
+      { key: "maxResults", label: "Results per search (empty = 8)" },
+    ];
+    const build = (v: Record<string, string>): SearchProvider | string => {
+      const t = (k: string) => (v[k] ?? "").trim();
+      if (!t("name")) return "Enter a name";
+      const kind = kindOf(t("kind"));
+      if (t("baseUrl") && !/^https?:\/\/\S+$/.test(t("baseUrl"))) return "Base URL must start with http:// or https://";
+      if (t("maxResults") && !/^\d+$/.test(t("maxResults"))) return "Results per search: digits only";
+      if (SEARCH_KIND_INFO[kind].needsKey && !t("apiKey")) return `${SEARCH_KIND_INFO[kind].label} needs an API key`;
+      return {
+        id: ex?.id ?? makeId(t("name"), ws.providers.map((x) => x.id)),
+        name: t("name"),
+        kind,
+        baseUrl: t("baseUrl").replace(/\/+$/, ""),
+        apiKey: t("apiKey"),
+        maxResults: t("maxResults"),
+      };
+    };
+    const back = () => setSub({ n: "sprovs" });
+    const save = (v: Record<string, string>) => {
+      const p = build(v);
+      if (typeof p === "string") return p;
+      const providers = ex ? ws.providers.map((x) => (x.id === ex.id ? p : x)) : [...ws.providers, p];
+      // the first provider becomes the binding; afterwards the user decides
+      const active = ws.active && providers.some((x) => x.id === ws.active) ? ws.active : p.id;
+      if (!setRouter({ ...router, webSearch: { ...ws, providers, active } })) return "Could not write router.json";
+      notify(true, ex ? `Saved: ${p.name}` : `Search provider added: ${p.name}`);
+      back();
+    };
+    const test = async (v: Record<string, string>) => {
+      const p = build(v);
+      if (typeof p === "string") return p;
+      const hits = await runSearch(p, "claude code", { count: 3 });
+      return hits.length ? `OK: ${hits.length} results, first: ${hits[0]!.title || hits[0]!.url}` : "Provider answered, but returned no results";
+    };
+    const del = () => {
+      if (!ex) return;
+      const providers = ws.providers.filter((x) => x.id !== ex.id);
+      const active = ws.active === ex.id ? (providers[0]?.id ?? "") : ws.active;
+      // an enabled hook without a provider would answer every search with an error
+      const enabled = ws.enabled && providers.length > 0;
+      if (!setRouter({ ...router, webSearch: { enabled, active, providers } })) return "Could not write router.json";
+      notify(true, `Deleted: ${ex.name}`);
+      back();
+    };
+    return (
+      <Form
+        key={sub.id ?? "new"}
+        title={ex ? `WebSearch · ${ex.name}  (id: ${ex.id})` : "WebSearch · new search provider"}
+        menuKey="sform"
+        fields={fields}
+        initial={initial}
+        onBack={back}
+        actions={[
+          { label: "✔ Save", run: save },
+          { label: "⟳ Test search", run: test },
+          ...(ex ? [{ label: "✖ Delete provider", run: del }] : []),
+          { label: "← Cancel", run: back },
+        ]}
+        note="Plain HTTP, no MCP. Claude Code's WebSearch makes a nested request with the Anthropic web_search tool; the router answers it with this provider. SearXNG needs format=json enabled on the instance."
+      />
+    );
+  }
+
   /* provider form */
   if (sub.n === "form") {
     const ex = sub.id ? router.providers.find((p) => p.id === sub.id) : undefined;
@@ -1594,7 +1624,33 @@ function RouterScreen({
 
   /* menus */
   const active = activeOf(router, activeId);
-  const back = () => setSub({ n: sub.n === "presets" ? "providers" : "home" });
+  const back = () =>
+    setSub({
+      n: sub.n === "presets" ? "providers" : sub.n === "spresets" ? "sprovs" : sub.n === "sprovs" ? "search" : "home",
+    });
+
+  const ws = router.webSearch;
+  const wsProvider = pickSearchProvider(ws);
+  const toggleHook = () => {
+    if (!ws.enabled && !wsProvider) return notify(false, "Add a search provider first");
+    const enabled = !ws.enabled;
+    if (setRouter({ ...router, webSearch: { ...ws, enabled } }))
+      notify(true, `WebSearch hook: ${enabled ? `on · ${wsProvider?.name}` : "off"} - applies immediately`);
+  };
+  const cycleProvider = (d: 1 | -1) => {
+    const list = ws.providers;
+    if (!list.length) return notify(false, "Add a search provider first");
+    const i = Math.max(0, list.findIndex((p) => p.id === wsProvider?.id));
+    const next = list[(((i + d) % list.length) + list.length) % list.length]!;
+    if (setRouter({ ...router, webSearch: { ...ws, active: next.id } }))
+      notify(true, `Search provider: ${next.name}`);
+  };
+  const testBound = () =>
+    run(async () => {
+      if (!wsProvider) return notify(false, "Add a search provider first");
+      const hits = await runSearch(wsProvider, "claude code", { count: 3 });
+      notify(hits.length > 0, hits.length ? `${wsProvider.name}: ${hits.length} results OK` : `${wsProvider.name}: no results`);
+    });
 
   let title = "Router";
   let items: MenuItem[];
@@ -1609,6 +1665,54 @@ function RouterScreen({
         label: pr.name,
         value: pr.baseUrl || undefined,
         onSelect: () => setSub({ n: "form", id: null, preset: pr }),
+      })),
+      { label: "← Back", onSelect: back },
+    ];
+  } else if (sub.n === "search") {
+    title = "WebSearch Hook";
+    note =
+      "Claude Code's WebSearch asks the Anthropic server to search, which a third-party provider cannot do. " +
+      "With the hook on, the router answers that call itself through the bound search provider (HTTP, no MCP). " +
+      "Applies immediately. If the Lean preset disabled the WebSearch tool, enable it in Claude Tools.";
+    items = [
+      {
+        label: "WebSearch Hook",
+        value: busy ? <Text dimColor>working…</Text> : <Flag on={ws.enabled} />,
+        onSelect: toggleHook,
+        onLeft: toggleHook,
+        onRight: toggleHook,
+      },
+      {
+        label: "Search provider (bound)",
+        value: wsProvider ? <Text>{wsProvider.name}</Text> : <Text dimColor>- none -</Text>,
+        onSelect: () => cycleProvider(1),
+        onLeft: () => cycleProvider(-1),
+        onRight: () => cycleProvider(1),
+      },
+      { label: "Search providers", value: String(ws.providers.length), onSelect: () => setSub({ n: "sprovs" }) },
+      { label: "⟳ Test bound provider", onSelect: testBound },
+      { label: "← Back", onSelect: back }, // one level up (Router), not onBack = Main
+    ];
+    hint = "←/→ change · Enter toggle/open · Esc back";
+  } else if (sub.n === "sprovs") {
+    title = "Search providers";
+    items = [
+      ...ws.providers.map((p): MenuItem => ({
+        label: `${p.id === wsProvider?.id ? "● " : "  "}${p.name}`,
+        value: SEARCH_KIND_INFO[p.kind].label,
+        onSelect: () => setSub({ n: "sform", id: p.id }),
+      })),
+      { label: "+ Add search provider", onSelect: () => setSub({ n: "spresets" }) },
+      { label: "← Back", onSelect: back },
+    ];
+    hint = `● - bound provider (change it in WebSearch Hook) · ${NAV_HINT}`;
+  } else if (sub.n === "spresets") {
+    title = "Add search provider - pick a kind";
+    items = [
+      ...SEARCH_KINDS.map((k): MenuItem => ({
+        label: SEARCH_KIND_INFO[k].label,
+        value: SEARCH_KIND_INFO[k].needsKey ? "API key" : "no key",
+        onSelect: () => setSub({ n: "sform", id: null, kind: k }),
       })),
       { label: "← Back", onSelect: back },
     ];
@@ -1651,6 +1755,15 @@ function RouterScreen({
           <Text dimColor>all on</Text>
         ),
         onSelect: goTools,
+      },
+      {
+        label: "WebSearch Hook",
+        value: router.webSearch.enabled ? (
+          <Text>Enable · {pickSearchProvider(router.webSearch)?.name ?? "no provider"}</Text>
+        ) : (
+          <Text dimColor>Disable</Text>
+        ),
+        onSelect: () => setSub({ n: "search" }),
       },
       {
         label: "Log system prompts",
@@ -1991,62 +2104,4 @@ export function App({ initial, routerInitial }: { initial: Json; routerInitial?:
       )}
     </Box>
   );
-}
-
-/* MARK: entry point
-*/
-
-// alternate screen + clear home; DEC 1007 off, otherwise terminals turn the mouse wheel
-const ALT_ENTER = "\x1b[?1049h\x1b[?1007l\x1b[2J\x1b[H";
-const ALT_LEAVE = "\x1b[?1007h\x1b[?1049l";
-
-if (import.meta.main && argv.includes("--router")) {
-  // headless proxy: started hidden by the configurator / Windows autostart
-  runRouter();
-} else if (import.meta.main) {
-  let initial: Json = {};
-  try {
-    initial = loadConfig();
-  } catch (e) {
-    console.error(
-      `Failed to parse ${CONFIG_PATH}: ${(e as Error).message}\n` +
-        "Fix the file by hand - the app will not overwrite anything.",
-    );
-    process.exit(1);
-  }
-
-  if (!process.stdin.isTTY) {
-    console.error("An interactive terminal (TTY) is required.");
-    process.exit(1);
-  }
-
-  let restored = false;
-  const restore = () => {
-    if (restored) return;
-    restored = true;
-    try {
-      writeSync(1, ALT_LEAVE);
-    } catch {
-      process.stdout.write(ALT_LEAVE);
-    }
-  };
-  process.on("exit", restore);
-  process.on("uncaughtException", (e) => {
-    restore();
-    console.error(e);
-    process.exit(1);
-  });
-  const onSignal = () => {
-    restore();
-    process.exit(0);
-  };
-  process.on("SIGINT", onSignal);
-  process.on("SIGTERM", onSignal);
-
-  process.stdout.write(ALT_ENTER);
-
-  const app = render(<App initial={initial} />, {
-    maxFps: 60,
-  });
-  void app.waitUntilExit().then(restore, restore);
 }

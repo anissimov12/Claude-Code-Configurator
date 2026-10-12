@@ -1,11 +1,11 @@
 {
   "name": "claude-config",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "type": "module",
   "private": true,
   "scripts": {
-    "start": "bun run src/index.tsx",
-    "build": "bun build --compile src/index.tsx --outfile build/ccfg"
+    "start": "bun run src/core.tsx",
+    "build": "bun build --compile src/core.tsx --outfile build/ccfg"
   },
   "dependencies": {
     "ink": "^6.0.0",
