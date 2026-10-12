@@ -20,7 +20,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { spawn, spawnSync } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 
 type AnyObj = Record<string, any>;
 
@@ -30,11 +30,19 @@ type AnyObj = Record<string, any>;
 export const ROUTER_DIR = join(homedir(), ".claude-config");
 const CFG_FILE = join(ROUTER_DIR, "router.json");
 const LOG_FILE = join(ROUTER_DIR, "router.log");
+/** every system prompt Claude Code sends, in full (see logSystemPrompt) */
+export const SYSTEM_LOG_FILE = join(ROUTER_DIR, "system-prompts.log");
+/** every tool Claude Code ever announced (name -> sizes); feeds the "Claude Tools Enable" screen */
+export const TOOLS_FILE = join(ROUTER_DIR, "tools-catalog.json");
 const PID_FILE = join(ROUTER_DIR, "router.pid");
 const ACTIVE_FILE = join(ROUTER_DIR, "router.active"); // id of the provider the last chosen model belongs to
 const VBS_FILE = join(ROUTER_DIR, "router-launcher.vbs");
 const APP_ID = "claude-config-router";
 export const DEFAULT_PORT = 3456;
+
+export type ImportResult =
+  | { ok: true; count: number }
+  | { ok: false; reason: "missing" | "empty" | "no-tools" | "unreadable"; detail?: string };
 
 /** the window Claude Code assumes for every model name it does not know */
 export const NATIVE_WINDOW = 200_000;
@@ -86,6 +94,10 @@ export interface RouterConfig {
   hideLogin: boolean;
   /** (Beta) add [1m] to bound models in /model: Claude Code then shows the real window */
   suffix1m: boolean;
+  /** write the full system prompt of every Claude Code request to system-prompts.log */
+  logSystemPrompts: boolean;
+  /** tools that are NOT forwarded to the model (Claude Code never sees them as unavailable, the model just cannot call them) */
+  disabledTools: string[];
   providers: RouterProvider[];
   /** settings.json env values that were replaced while the router is on */
   backup?: Record<string, string>;
@@ -102,6 +114,16 @@ function parseContexts(x: unknown): Record<string, string> {
     for (const [k, v] of Object.entries(x as AnyObj)) {
       const n = Number(v);
       if (k && Number.isFinite(n) && n > 0) out[k] = String(Math.floor(n));
+    }
+  return out;
+}
+
+function parseNames(x: unknown): string[] {
+  const out: string[] = [];
+  if (Array.isArray(x))
+    for (const v of x) {
+      const n = str(v).trim();
+      if (n && !out.includes(n)) out.push(n);
     }
   return out;
 }
@@ -140,6 +162,8 @@ export function loadRouter(): RouterConfig {
     maxContext: Number(raw.maxContext) >= 1024 ? Math.floor(Number(raw.maxContext)) : 0,
     hideLogin: raw.hideLogin === true,
     suffix1m: raw.suffix1m === true,
+    logSystemPrompts: raw.logSystemPrompts !== false, // on by default
+    disabledTools: parseNames(raw.disabledTools),
     providers,
     backup: raw.backup && typeof raw.backup === "object" ? raw.backup : undefined,
   };
@@ -173,12 +197,296 @@ function log(line: string) {
   } catch {}
 }
 
+/**
+ * Appends the complete system prompt and the tool definitions (body.tools) of one Claude Code
+ * request to system-prompts.log.
+ * Every call is written (Claude Code repeats the same prompt on each turn), the header carries
+ * a short sha1 and the length so identical prompts are easy to spot. Rotates at ~20 MB.
+ */
+function logSystemPrompt(body: AnyObj, kind: string, tag: string) {
+  try {
+    const sys = body?.system;
+    const blocks: string[] = Array.isArray(sys)
+      ? sys.map((b) => (b?.type === "text" ? str(b.text) : "")).filter(Boolean)
+      : typeof sys === "string" && sys
+        ? [sys]
+        : [];
+    const full = blocks.join("\n\n");
+    const tools: AnyObj[] = Array.isArray(body?.tools) ? body.tools : [];
+    const sha = createHash("sha1").update(full).digest("hex").slice(0, 8);
+    const bar = "=".repeat(100);
+
+    let out = `${bar}\n${new Date().toISOString()} ${kind} ${tag} | chars=${full.length} | blocks=${blocks.length} | tools=${tools.length} | sha1=${sha}\n${bar}\n`;
+    if (!blocks.length) out += "(no system prompt)\n";
+    else if (blocks.length === 1) out += `${blocks[0]}\n`;
+    else blocks.forEach((b, i) => (out += `--- system block ${i + 1}/${blocks.length} (${b.length} chars) ---\n${b}\n\n`));
+    if (tools.length) {
+      const names = tools.map((t) => str(t?.name ?? t?.type) || "?").join(", ");
+      out += `\n--- tools (${tools.length}): ${names} ---\n`;
+      for (const t of tools) {
+        let json: string;
+        try {
+          json = JSON.stringify(t, null, 2);
+        } catch {
+          json = "(unserializable tool)";
+        }
+        out += `\n### tool: ${str(t?.name ?? t?.type) || "?"}\n${json}\n`;
+      }
+    } else out += "\n--- tools: none ---\n";
+    out += "\n";
+
+    mkdirSync(ROUTER_DIR, { recursive: true });
+    if (existsSync(SYSTEM_LOG_FILE) && statSync(SYSTEM_LOG_FILE).size > 20_000_000)
+      renameSync(SYSTEM_LOG_FILE, SYSTEM_LOG_FILE + ".old");
+    appendFileSync(SYSTEM_LOG_FILE, out);
+  } catch {}
+}
+
 export function readLog(n: number): string[] {
   try {
     return readFileSync(LOG_FILE, "utf8").split(/\r?\n/).filter(Boolean).slice(-Math.max(1, n));
   } catch {
     return [];
   }
+}
+
+/* MARK: tools (parser, catalog, filter)
+*/
+
+export interface ToolInfo {
+  name: string;
+  descChars: number;
+  schemaChars: number;
+}
+export type ToolCatalog = Record<string, { descChars: number; schemaChars: number }>;
+export interface ToolEntry {
+  name: string;
+  group: string;
+  hint: string;
+  /** rough size of the definition (description + schema, chars / 4); 0 = not seen yet */
+  tokens: number;
+}
+
+/** what Claude Code 2.1.x announces; shown in the UI even before the first request */
+export const KNOWN_TOOLS: Record<string, { group: string; hint: string }> = {
+  Bash: { group: "Core", hint: "run shell commands" },
+  Read: { group: "Core", hint: "read files, images, PDFs" },
+  Edit: { group: "Core", hint: "exact string replacement in a file" },
+  Write: { group: "Core", hint: "create or overwrite a file" },
+  Glob: { group: "Core", hint: "find files by pattern" },
+  Grep: { group: "Core", hint: "search file contents (ripgrep)" },
+  WebFetch: { group: "Web", hint: "fetch a URL and answer a prompt about it" },
+  WebSearch: { group: "Web", hint: "web search (Anthropic-side tool)" },
+  EnterPlanMode: { group: "Planning", hint: "switch to plan mode" },
+  ExitPlanMode: { group: "Planning", hint: "submit the plan for approval" },
+  AskUserQuestion: { group: "Planning", hint: "ask the user to pick an option" },
+  TaskCreate: { group: "Tasks", hint: "task list: create" },
+  TaskGet: { group: "Tasks", hint: "task list: read one" },
+  TaskList: { group: "Tasks", hint: "task list: list all" },
+  TaskUpdate: { group: "Tasks", hint: "task list: update or delete" },
+  TaskStop: { group: "Tasks", hint: "stop a background task" },
+  TaskOutput: { group: "Tasks", hint: "deprecated: read background output" },
+  Agent: { group: "Agents", hint: "launch a subagent" },
+  SendMessage: { group: "Agents", hint: "message another agent (teams)" },
+  Skill: { group: "Agents", hint: "invoke a skill" },
+  Workflow: { group: "Agents", hint: "multi-agent workflow scripts" },
+  CronCreate: { group: "Schedule", hint: "schedule a prompt" },
+  CronDelete: { group: "Schedule", hint: "cancel a scheduled prompt" },
+  CronList: { group: "Schedule", hint: "list scheduled prompts" },
+  ScheduleWakeup: { group: "Schedule", hint: "/loop self-pacing" },
+  EnterWorktree: { group: "Git", hint: "work in a git worktree" },
+  ExitWorktree: { group: "Git", hint: "leave the worktree" },
+  NotebookEdit: { group: "Other", hint: "edit Jupyter cells" },
+  ReportFindings: { group: "Other", hint: "code-review reports" },
+};
+
+/** "Lean" preset: tools a typical session never needs, each costs 0.5-4k tokens per request */
+export const LEAN_DISABLED = [
+  "Workflow",
+  "ScheduleWakeup",
+  "CronCreate",
+  "CronDelete",
+  "CronList",
+  "EnterWorktree",
+  "ExitWorktree",
+  "ReportFindings",
+  "SendMessage",
+  "TaskOutput",
+  "NotebookEdit",
+  "WebSearch",
+  "EnterPlanMode",
+  "ExitPlanMode",
+];
+
+const toolName = (t: any) => str(t?.name ?? t?.type).trim();
+
+/** one tool definition of an Anthropic request -> name + sizes */
+export function parseTool(t: any): ToolInfo | null {
+  const name = toolName(t);
+  if (!name) return null;
+  let schemaChars = 0;
+  try {
+    schemaChars = JSON.stringify(t?.input_schema ?? {}).length;
+  } catch {}
+  return { name, descChars: str(t?.description).length, schemaChars };
+}
+
+/** body.tools of a /v1/messages request -> unique tool infos */
+export function parseTools(tools: unknown): ToolInfo[] {
+  const out = new Map<string, ToolInfo>();
+  if (Array.isArray(tools))
+    for (const t of tools) {
+      const info = parseTool(t);
+      if (info) out.set(info.name, info);
+    }
+  return [...out.values()];
+}
+
+/** index of the "}" that closes the object opened at s[from], string/escape aware; -1 if cut off */
+function jsonEnd(s: string, from: number): number {
+  let depth = 0;
+  let inStr = false;
+  for (let i = from; i < s.length; i++) {
+    const c = s[i];
+    if (inStr) {
+      if (c === "\\") i++;
+      else if (c === '"') inStr = false;
+    } else if (c === '"') inStr = true;
+    else if (c === "{") depth++;
+    else if (c === "}" && --depth === 0) return i;
+  }
+  return -1;
+}
+
+export function parseToolsFromLog(text: string): ToolInfo[] {
+  const out = new Map<string, ToolInfo>();
+  if (!text) return [];
+  const re = /^### tool: (.+)$/gm;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text))) {
+    const from = m.index + m[0].length;
+    const start = text.indexOf("{", from);
+    if (start < 0) break;
+    if (text.slice(from, start).trim()) continue; // not followed by JSON
+    const end = jsonEnd(text, start);
+    if (end < 0) break; // cut off at the end of the file
+    try {
+      const info = parseTool(JSON.parse(text.slice(start, end + 1)));
+      if (info) out.set(info.name, info);
+    } catch {}
+    re.lastIndex = Math.max(end, from);
+  }
+  return [...out.values()];
+}
+
+export function loadToolsCatalog(): ToolCatalog {
+  const out: ToolCatalog = {};
+  try {
+    const src = JSON.parse(readFileSync(TOOLS_FILE, "utf8"))?.tools;
+    if (src && typeof src === "object")
+      for (const [k, v] of Object.entries<any>(src))
+        if (k) out[k] = { descChars: Number(v?.descChars) || 0, schemaChars: Number(v?.schemaChars) || 0 };
+  } catch {}
+  return out;
+}
+
+let toolsMem: ToolCatalog | null = null;
+
+/** merges tools seen in a request into tools-catalog.json; writes only when something changed */
+export function recordTools(list: ToolInfo[], fresh = false): number {
+  if (!list.length) return 0;
+  if (fresh || !toolsMem) toolsMem = loadToolsCatalog();
+  let changed = 0;
+  for (const t of list) {
+    const cur = toolsMem[t.name];
+    if (!cur || cur.descChars !== t.descChars || cur.schemaChars !== t.schemaChars) {
+      toolsMem[t.name] = { descChars: t.descChars, schemaChars: t.schemaChars };
+      changed++;
+    }
+  }
+  if (changed)
+    try {
+      mkdirSync(ROUTER_DIR, { recursive: true });
+      const tmp = TOOLS_FILE + ".tmp";
+      writeFileSync(tmp, JSON.stringify({ updated: new Date().toISOString(), tools: toolsMem }, null, 2) + "\n");
+      renameSync(tmp, TOOLS_FILE);
+    } catch {}
+  return changed;
+}
+
+
+
+/** seeds the catalog from system-prompts.log; never throws */
+export function importToolsFromLog(): ImportResult {
+  let text: string;
+  try {
+    if (!existsSync(SYSTEM_LOG_FILE)) return { ok: false, reason: "missing" };
+    const st = statSync(SYSTEM_LOG_FILE);
+    if (!st.isFile()) return { ok: false, reason: "unreadable", detail: "not a regular file" };
+    if (st.size === 0) return { ok: false, reason: "empty" };
+    // read only the tail: the log can reach ~20 MB
+    const buf = readFileSync(SYSTEM_LOG_FILE);
+    text = buf.subarray(Math.max(0, buf.length - 4_000_000)).toString("utf8");
+  } catch (e) {
+    return { ok: false, reason: "unreadable", detail: (e as Error).message };
+  }
+  if (!text.trim()) return { ok: false, reason: "empty" };
+
+  let list: ToolInfo[];
+  try {
+    list = parseToolsFromLog(text); // corrupted/cut-off JSON is skipped inside, this is a second safety net
+  } catch (e) {
+    return { ok: false, reason: "unreadable", detail: (e as Error).message };
+  }
+  if (!list.length) return { ok: false, reason: "no-tools" };
+
+  try {
+    recordTools(list, true);
+  } catch (e) {
+    return { ok: false, reason: "unreadable", detail: (e as Error).message };
+  }
+  return { ok: true, count: list.length };
+}
+
+/** built-in list + everything seen + everything disabled (so a stale name can still be re-enabled) */
+export function toolEntries(cat: ToolCatalog, disabled: string[]): ToolEntry[] {
+  const order = Object.keys(KNOWN_TOOLS);
+  const rank = (n: string) => {
+    const i = order.indexOf(n);
+    return i < 0 ? order.length : i;
+  };
+  const names = new Set([...order, ...Object.keys(cat), ...disabled]);
+  return [...names]
+    .map((name): ToolEntry => {
+      const k = KNOWN_TOOLS[name];
+      const c = cat[name];
+      return {
+        name,
+        group: k?.group ?? (name.startsWith("mcp__") ? "MCP" : "Other"),
+        hint: k?.hint ?? "",
+        tokens: c ? Math.ceil((c.descChars + c.schemaChars) / 4) : 0,
+      };
+    })
+    .sort((a, b) => rank(a.name) - rank(b.name) || a.name.localeCompare(b.name));
+}
+
+/** drops disabled tools from a request (and a tool_choice that points at one) */
+export function applyToolFilter(
+  body: AnyObj,
+  disabled: string[],
+): { body: AnyObj; total: number; kept: number } {
+  const tools: AnyObj[] = Array.isArray(body?.tools) ? body.tools : [];
+  const same = { body, total: tools.length, kept: tools.length };
+  if (!tools.length || !disabled.length) return same;
+  const off = new Set(disabled);
+  const keep = tools.filter((t) => !off.has(toolName(t)));
+  if (keep.length === tools.length) return same;
+  const next: AnyObj = { ...body, tools: keep };
+  if (!keep.length) {
+    delete next.tools;
+    delete next.tool_choice;
+  } else if (next.tool_choice?.type === "tool" && off.has(str(next.tool_choice.name))) delete next.tool_choice;
+  return { body: next, total: tools.length, kept: keep.length };
 }
 
 /* MARK: active provider (follows the model that was chosen)
@@ -921,6 +1229,10 @@ async function handleMessages(req: Request, cfg: RouterConfig): Promise<Response
         : "provider";
 
   const tag = `${incoming || "(none)"} -> ${provider.id},${model}${window ? ` [ctx ${window} ${ctxSrc}]` : ""}`;
+  if (cfg.logSystemPrompts) logSystemPrompt(body, "MESSAGES", tag); // always the full, unfiltered request
+  recordTools(parseTools(body.tools));
+  const toolFilter = applyToolFilter(body, cfg.disabledTools);
+  body = toolFilter.body;
   const t0 = Date.now();
   const ac = new AbortController();
   req.signal.addEventListener("abort", () => ac.abort());
@@ -952,7 +1264,7 @@ async function handleMessages(req: Request, cfg: RouterConfig): Promise<Response
   const estIn = estimateTokens(body);
   const initialClaudeEstimate = scaleTok(estIn, k);
   const initialPct = window > 0 ? `${(estIn / window * 100).toFixed(2)}%` : "n/a";
-  log(`${tag}${body.stream ? " (stream)" : ""} ${up.status} in ${Date.now() - t0}ms | context_estimate_chars_div4=${estIn} | claude_code_input_estimate=${initialClaudeEstimate} | provider_context_window=${window || "unknown"} | estimated_provider_context_used=${initialPct} | scale=${k.toFixed(6)}`);
+  log(`${tag}${body.stream ? " (stream)" : ""} ${up.status} in ${Date.now() - t0}ms | context_estimate_chars_div4=${estIn} | claude_code_input_estimate=${initialClaudeEstimate} | provider_context_window=${window || "unknown"} | estimated_provider_context_used=${initialPct} | scale=${k.toFixed(6)} | tools_sent=${toolFilter.kept}/${toolFilter.total}`);
 
   if (!body.stream) {
     const raw = await up.json();
@@ -1028,7 +1340,8 @@ export async function handleRequest(
     let k = 1;
     const t = cfg.scaleUsage ? resolveModel(cfg, str(body.model), lastProvider) : null;
     if (t) k = scaleFor(capWindow(await contextFor(t.provider, t.model), cfg), nativeFor(str(body.model), req));
-    const estimate = estimateTokens(body);
+    if (cfg.logSystemPrompts) logSystemPrompt(body, "COUNT_TOKENS", str(body.model) || "(none)");
+    const estimate = estimateTokens(applyToolFilter(body, cfg.disabledTools).body);
     const reported = scaleTok(estimate, k);
     const window = t ? capWindow(await contextFor(t.provider, t.model), cfg) : 0;
     const realPct = window > 0 ? `${(estimate / window * 100).toFixed(2)}%` : "n/a";

@@ -15,6 +15,11 @@ import {
 } from "node:fs";
 import {
   autostartInstalled,
+  importToolsFromLog,
+  LEAN_DISABLED,
+  loadToolsCatalog,
+  toolEntries,
+  type ToolCatalog,
   fetchContextWindow,
   installAutostart,
   loadRouter,
@@ -28,6 +33,7 @@ import {
   saveRouter,
   startRouter,
   stopRouter,
+  SYSTEM_LOG_FILE,
   type RouterConfig,
   type RouterModels,
   type RouterProvider,
@@ -47,7 +53,7 @@ const CONFIG_PATH =
     ? resolve(argv[fileIdx + 1]!.replace(/^~/, homedir()))
     : join(homedir(), ".claude", "settings.json");
 
-const APP_VERSION = "0.2.1"; // injected at build time via package.json version
+const APP_VERSION = "0.3.0"; // injected at build time via package.json version
 
 function loadConfig(): Json {
   if (!existsSync(CONFIG_PATH)) return {};
@@ -682,7 +688,7 @@ function ProviderForm({
       note={
         official
           ? "Empty = the alias points at the built-in model. All empty + Save = full reset."
-          : "An empty alias stays built-in (claude-*), and a third-party server may not know that ID - set Sonnet/Opus/Haiku."
+          : "An empty alias stays built-in (claude-*), and a third-party server may not know that ID: set Sonnet/Opus/Haiku."
       }
     />
   );
@@ -800,7 +806,7 @@ function PickerScreen({
                 const id = prov ? bare(v, prov) : "";
                 if (!prov || !id) return "Specify the model and the provider first";
                 const n = await fetchContextWindow(prov, id);
-                if (!n) return "The provider does not report it - enter the number by hand";
+                if (!n) return "The provider does not report it: enter the number by hand";
                 set("context", String(n));
               },
             } satisfies FormAction,
@@ -1056,6 +1062,122 @@ function Settings({
   );
 }
 
+/* MARK: scr: claude tools
+*/
+
+const kTok = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));
+
+function ToolsScreen({
+  router,
+  setRouter,
+  notify,
+  onBack,
+}: {
+  router: RouterConfig;
+  setRouter: (next: RouterConfig) => boolean;
+  notify: (ok: boolean, text: string) => void;
+  onBack: () => void;
+}) {
+  const [cat, setCat] = useState<ToolCatalog>(() => loadToolsCatalog());
+  const { rows, columns } = useTerminal();
+  const hint = "↑↓/jk select · ←/→/Enter toggle · Esc back · applies to the next request";
+  const { reserved, showHint } = chromeFor({
+    rows,
+    columns,
+    head: useChrome() + 3, // app frame, title, summary line
+    hint,
+  });
+
+  // tools Claude Code announces appear here as soon as the router has seen a request
+  useEffect(() => {
+    const t = setInterval(() => setCat(loadToolsCatalog()), 2000);
+    return () => clearInterval(t);
+  }, []);
+
+  const entries = toolEntries(cat, router.disabledTools);
+  const off = new Set(router.disabledTools);
+  const enabled = entries.filter((e) => !off.has(e.name));
+  const sum = (list: typeof entries) => list.reduce((n, e) => n + e.tokens, 0);
+
+  const save = (disabledTools: string[], msg: string) => {
+    if (setRouter({ ...router, disabledTools })) notify(true, msg);
+  };
+  const toggle = (name: string) => {
+    const wasOff = off.has(name);
+    save(
+      wasOff ? router.disabledTools.filter((n) => n !== name) : [...router.disabledTools, name],
+      `${name}: ${wasOff ? "enabled" : "disabled"}: applies to the next request`,
+    );
+  };
+  const importLog = () => {
+    let r: ReturnType<typeof importToolsFromLog>;
+    try {
+      r = importToolsFromLog();
+    } catch (e) {
+      return notify(false, `Import failed: ${(e as Error).message}`);
+    }
+    if (r.ok) {
+      try {
+        setCat(loadToolsCatalog());
+      } catch {}
+      return notify(true, `Imported ${r.count} tools from system-prompts.log`);
+    }
+    const msg: Record<string, string> = {
+      missing: `${SYSTEM_LOG_FILE} does not exist yet - run Claude Code through the router first (with "Log system prompts")`,
+      empty: "system-prompts.log is empty - nothing to import",
+      "no-tools": "No tool definitions found in system-prompts.log (file is damaged or has no tools)",
+      unreadable: `Cannot read system-prompts.log${r.detail ? `: ${r.detail}` : ""}`,
+    };
+    notify(false, msg[r.reason] ?? "Import failed");
+  };
+  const items: MenuItem[] = [
+    { label: "Enable all", value: <Text dimColor>{entries.length} tools</Text>, onSelect: () => save([], "All tools enabled") },
+    {
+      label: "Lean preset",
+      value: <Text dimColor>disable rarely used</Text>,
+      onSelect: () => save([...LEAN_DISABLED], `Lean preset: ${LEAN_DISABLED.length} tools disabled`),
+    },
+    { label: "Import from system-prompts.log", onSelect: importLog },
+    ...entries.map((e): MenuItem => {
+      const on = !off.has(e.name);
+      const t = () => toggle(e.name);
+      return {
+        label: e.name,
+        value: (
+          <Text>
+            <Flag on={on} />
+            <Text dimColor>
+              {"  "}
+              {e.group}
+              {e.tokens ? ` · ~${kTok(e.tokens)} tok` : ""}
+            </Text>
+          </Text>
+        ),
+        onSelect: t,
+        onLeft: t,
+        onRight: t,
+      };
+    }),
+    { label: "← Back", onSelect: onBack },
+  ];
+
+  return (
+    <Box flexDirection="column">
+      <Text bold wrap="truncate-end">
+        Claude Tools Enable (BETA)
+      </Text>
+      <Text dimColor wrap="truncate-end">
+        Sent to model: {enabled.length}/{entries.length} tools · ~{kTok(sum(enabled))} of ~{kTok(sum(entries))} tok/request
+        {entries.some((e) => !e.tokens) ? " · sizes appear after the 1st request" : ""}
+      </Text>
+      <Box marginTop={1}>
+        <Menu items={items} onBack={onBack} cursorKey="tools" reserved={reserved} />
+      </Box>
+      {showHint ? <Hint>{hint}</Hint> : null}
+    </Box>
+  );
+}
+
 /* MARK: scr: read-only view 
 */
 
@@ -1115,7 +1237,7 @@ export function ViewScreen({ cfg, onBack }: { cfg: Json; onBack: () => void }) {
           )}
         </Box>
       )}
-      {showHint ? <Hint>Any key - back</Hint> : null}
+      {showHint ? <Hint>Any key: back</Hint> : null}
     </Box>
   );
 }
@@ -1179,7 +1301,8 @@ type RSub =
   | { n: "providers" }
   | { n: "presets" }
   | { n: "form"; id: string | null; preset?: Preset }
-  | { n: "log" };
+  | { n: "log" }
+  | { n: "tools" };
 
 const ROUTER_NOTE =
   "Claude Code -> router (127.0.0.1) -> your OpenAI-compatible provider, translated live. " +
@@ -1194,7 +1317,7 @@ function LogScreen({ onBack }: { onBack: () => void }) {
     rows,
     columns,
     head: useChrome() + 2,
-    hint: "Any key - back",
+    hint: "Any key: back",
   });
   const lines = readLog(Math.max(1, rows - reserved));
   return (
@@ -1213,7 +1336,7 @@ function LogScreen({ onBack }: { onBack: () => void }) {
           <Text dimColor>(empty)</Text>
         )}
       </Box>
-      {showHint ? <Hint>Any key - back</Hint> : null}
+      {showHint ? <Hint>Any key: back</Hint> : null}
     </Box>
   );
 }
@@ -1278,6 +1401,10 @@ function RouterScreen({
     }
   };
 
+  const goTools = () => {
+    setSub({ n: "tools" });
+  };
+
   const turnOn = () =>
     run(async () => {
       if (!router.providers.length) return notify(false, "Add a provider first");
@@ -1294,7 +1421,7 @@ function RouterScreen({
       installAutostart();
       const ok = await startRouter(on);
       setAuto(autostartInstalled());
-      notify(ok, ok ? "Router on - restart Claude Code to pick it up" : "Router did not start - see the log");
+      notify(ok, ok ? "Router on" : "Router did not start: see the log");
     });
 
   const turnOff = () =>
@@ -1310,12 +1437,9 @@ function RouterScreen({
 
   const toggle = () => (router.enabled ? turnOff() : turnOn());
 
-  const restart = () =>
+  const none = () =>
     run(async () => {
-      if (!router.enabled) return notify(false, "Router is off - turn it on first");
-      await stopRouter(router);
-      const ok = await startRouter(router);
-      notify(ok, ok ? "Router restarted" : "Router did not start - see the log");
+      notify(true, "Meow~");
     });
 
   const applyPort = (text: string) =>
@@ -1333,13 +1457,24 @@ function RouterScreen({
       const env = routerEnvOn(cfg, next);
       if (!setRouter(next) || !commit(env.cfg, "")) return;
       const ok = await startRouter(next);
-      notify(ok, ok ? `Port: ${port} - restart Claude Code` : "Router did not start - see the log");
+      notify(ok, ok ? `Port: ${port} - restart Claude Code` : "Router did not start: see the log");
     });
 
   const toggleScale = () => {
     const scaleUsage = !router.scaleUsage;
     if (setRouter({ ...router, scaleUsage }))
       notify(true, `Scale usage to context window: ${scaleUsage ? "on" : "off"} - applies immediately`);
+  };
+
+  const toggleSysLog = () => {
+    const logSystemPrompts = !router.logSystemPrompts;
+    if (setRouter({ ...router, logSystemPrompts }))
+      notify(
+        true,
+        logSystemPrompts
+          ? `Log system prompts: on - ${SYSTEM_LOG_FILE} (applies immediately)`
+          : "Log system prompts: off - applies immediately",
+      );
   };
 
   /* provider form */
@@ -1446,6 +1581,16 @@ function RouterScreen({
   }
 
   if (sub.n === "log") return <LogScreen onBack={() => setSub({ n: "home" })} />;
+  if (sub.n === "tools") {
+    return (
+      <ToolsScreen
+        router={router}
+        setRouter={setRouter}
+        notify={notify}
+        onBack={() => setSub({ n: "home" })}
+      />
+    );
+  }
 
   /* menus */
   const active = activeOf(router, activeId);
@@ -1483,7 +1628,7 @@ function RouterScreen({
     const status = `${alive === null ? "…" : alive ? "● running" : "○ stopped"} · 127.0.0.1:${router.port}${auto ? " · autostart" : ""}`;
     note = ROUTER_NOTE;
     items = [
-      { label: "Restart", value: status, onSelect: restart },
+      { label: "Status", value: status, onSelect: none},
       {
         label: "Router",
         value: busy ? <Text dimColor>working…</Text> : <Flag on={router.enabled} />,
@@ -1497,6 +1642,22 @@ function RouterScreen({
         onSelect: toggleScale,
         onLeft: toggleScale,
         onRight: toggleScale,
+      },
+      {
+        label: "Claude Tools Enable (BETA)",
+        value: router.disabledTools.length ? (
+          <Text>{router.disabledTools.length} off</Text>
+        ) : (
+          <Text dimColor>all on</Text>
+        ),
+        onSelect: goTools,
+      },
+      {
+        label: "Log system prompts",
+        value: <Flag on={router.logSystemPrompts} />,
+        onSelect: toggleSysLog,
+        onLeft: toggleSysLog,
+        onRight: toggleSysLog,
       },
       {
         label: "Providers",
@@ -1524,7 +1685,7 @@ function RouterScreen({
       { label: "View log", onSelect: () => setSub({ n: "log" }) },
       { label: "← Back", onSelect: onBack },
     ];
-    hint = editPort !== null ? `Digits only · ${EDIT_HINT}` : "Enter/←/→ toggle or change · Enter on Status - restart · Esc back";
+    hint = editPort !== null ? `Digits only · ${EDIT_HINT}` : "Enter/←/→ toggle or change · Esc back";
   }
 
   const { reserved, showNote, showHint } = chromeFor({ rows, columns, head, hint, note });
@@ -1558,6 +1719,7 @@ type Screen =
   | { name: "form"; provider: Provider }
   | { name: "picker" }
   | { name: "settings" }
+  | { name: "tools" }
   | { name: "view" };
 
 export function App({ initial, routerInitial }: { initial: Json; routerInitial?: RouterConfig }) {
@@ -1668,7 +1830,7 @@ export function App({ initial, routerInitial }: { initial: Json; routerInitial?:
     if (!setRouter({ ...router, hideLogin: on })) return;
     commit(
       withLoginHelper(cfg, on),
-      on ? "“Not logged in” notice hidden - restart Claude Code" : "Login helper removed - restart Claude Code",
+      on ? "'Not logged in' notice hidden - restart Claude Code" : "Login helper removed - restart Claude Code",
     );
   };
 
@@ -1798,6 +1960,15 @@ export function App({ initial, routerInitial }: { initial: Json; routerInitial?:
         onHideLogin={toggleHideLogin}
         onSuffix1m={toggleSuffix1m}
         onBack={home}
+      />
+    );
+  } else if (screen.name === "tools") {
+    body = (
+      <ToolsScreen
+        router={router}
+        setRouter={setRouter}
+        notify={(ok, text) => setStatus({ ok, text: `${ok ? "✓" : "✗"} ${text}` })}
+        onBack={() => go({ name: "settings" })}
       />
     );
   } else {
