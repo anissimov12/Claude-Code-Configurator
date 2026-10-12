@@ -1,0 +1,77 @@
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { ACTIVE_FILE, ROUTER_DIR } from "../system/paths";
+import { ALIAS_KEYS, type RouterConfig, type RouterProvider } from "../system/types";
+
+/* MARK: active provider (follows the model that was chosen)
+*/
+
+let lastProvider = "";
+
+export function setLastProvider(id: string) {
+  if (id === lastProvider) return;
+  lastProvider = id;
+  try {
+    mkdirSync(ROUTER_DIR, { recursive: true });
+    writeFileSync(ACTIVE_FILE, id);
+  } catch {}
+}
+
+/** id of the provider the most recently chosen model belongs to ("" = nothing chosen yet) */
+export function readActiveId(): string {
+  try {
+    return readFileSync(ACTIVE_FILE, "utf8").trim();
+  } catch {
+    return "";
+  }
+}
+
+export const modelNames = (p: RouterProvider) =>
+  [p.models.model, ...ALIAS_KEYS.map((k) => p.models[k])].filter(Boolean);
+
+export function resolveModel(
+  cfg: RouterConfig,
+  incoming: string,
+  prefer = "",
+): { provider: RouterProvider; model: string; explicit: boolean } | null {
+  const raw = incoming.trim().replace(/\[1m\]$/i, "");
+  const firstModel = (p: RouterProvider) => modelNames(p)[0] ?? "";
+
+  // explicit: "provider-id,model" - the model is bound to its provider
+  const comma = raw.indexOf(",");
+  if (comma > 0) {
+    const pid = raw.slice(0, comma).trim().toLowerCase();
+    const p = cfg.providers.find((x) => x.id.toLowerCase() === pid || x.name.toLowerCase() === pid);
+    if (p)
+      return { provider: p, model: raw.slice(comma + 1).trim() || firstModel(p), explicit: true };
+  }
+
+  // no explicit binding: the provider of the last chosen model, else the configured fallback
+  const fallback =
+    cfg.providers.find((x) => x.id === prefer) ??
+    cfg.providers.find((x) => x.id === cfg.active) ??
+    cfg.providers[0];
+  if (!fallback) return null;
+
+  const lower = raw.toLowerCase();
+  const isClaude = lower.startsWith("claude") || ALIAS_KEYS.some((k) => lower === k);
+  // a non-Claude name is a deliberate choice of the user - pass it through,
+  // to the provider that has this very model configured
+  if (!isClaude && raw) {
+    const owners = cfg.providers.filter((x) => modelNames(x).includes(raw));
+    const p = owners.find((x) => x.id === fallback.id) ?? owners[0] ?? fallback;
+    return { provider: p, model: raw, explicit: owners.length > 0 };
+  }
+
+  // Claude names (background haiku calls etc.) follow the provider of the current model
+  const fam = ALIAS_KEYS.find((k) => lower.includes(k));
+  return {
+    provider: fallback,
+    model: (fam && fallback.models[fam]) || firstModel(fallback) || raw,
+    explicit: false,
+  };
+}
+
+export const getLastProvider = () => lastProvider;
+export function loadLastProvider() {
+  lastProvider = readActiveId();
+}

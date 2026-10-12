@@ -8,7 +8,7 @@ import { loadRouter, routerUrl } from "./router/index";
 export type Json = Record<string, any>;
 export type Env = Record<string, string>;
 
-// Another file: claude-config --file <path>
+// Another file: ccfg --file <path>
 export const argv = process.argv.slice(2);
 const fileIdx = argv.indexOf("--file");
 export const CONFIG_PATH =
@@ -16,7 +16,7 @@ export const CONFIG_PATH =
     ? resolve(argv[fileIdx + 1]!.replace(/^~/, homedir()))
     : join(homedir(), ".claude", "settings.json");
 
-export const APP_VERSION = "0.3.1"; // injected at build time via package.json version
+export const APP_VERSION = "0.3.2"; // injected at build time via package.json version
 
 export function loadConfig(): Json {
   if (!existsSync(CONFIG_PATH)) return {};

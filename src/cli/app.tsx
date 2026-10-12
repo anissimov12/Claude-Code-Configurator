@@ -244,6 +244,8 @@ const maskSecret = (s: string) =>
 
 interface MenuItem {
   label: string;
+  /** checkbox to the left of the label: [x] / [ ]; omitted when undefined */
+  flag?: boolean;
   value?: ReactNode;
   onSelect: () => void;
   onLeft?: () => void;
@@ -318,6 +320,9 @@ const chromeFor = ({
 const ChromeContext = createContext(3);
 const useChrome = () => useContext(ChromeContext);
 
+/** unselected rows: a mild grey - darker than the cursor row, but much lighter than chalk.dim */
+const ROW_MUTED = "#a6a6a6";
+
 export function Menu({
   items,
   onBack,
@@ -325,6 +330,7 @@ export function Menu({
   cursorKey,
   reserved = 6,
   maxRows,
+  onCursor,
 }: {
   items: MenuItem[];
   onBack?: () => void;
@@ -332,6 +338,8 @@ export function Menu({
   cursorKey?: string;
   reserved?: number;
   maxRows?: number;
+  /** reports every cursor change; lets a list reorder itself under the cursor */
+  onCursor?: (index: number) => void;
 }) {
   const { rows, columns } = useTerminal();
   const len = items.length;
@@ -347,6 +355,11 @@ export function Menu({
   }));
 
   const cursor = clampIndex(view.cursor, len);
+  // the parent may rebuild the list around the cursor (Model list "Change position");
+  // onCursor is not a dependency: parents pass inline arrows
+  useEffect(() => {
+    onCursor?.(cursor);
+  }, [cursor]);
   let start = Math.min(Math.max(view.start, 0), Math.max(0, len - height));
   if (cursor < start) start = cursor;
   else if (cursor >= start + height) start = cursor - height + 1;
@@ -392,22 +405,24 @@ export function Menu({
       {items.slice(start, start + height).map((it, i) => {
         const idx = start + i;
         const sel = idx === cursor;
+        // unselected rows are muted grey; the cursor row stays bold and full-bright
+        const muted = sel ? undefined : ROW_MUTED;
         return (
           <Box key={idx}>
-            <Text bold={sel}>{sel ? "❯ " : "  "}</Text>
+            <Text bold={sel} color={muted}>
+              {sel ? "❯ " : "  "}
+            </Text>
             <Box width={labelWidth}>
-              <Text bold={sel} wrap="truncate-end">
+              <Text bold={sel} color={muted} wrap="truncate-end">
+                {it.flag !== undefined ? `${it.flag ? "[x]" : "[ ]"} ` : ""}
                 {it.label}
               </Text>
             </Box>
-            {it.value !== undefined &&
-              (typeof it.value === "string" ? (
-                <Text dimColor wrap="truncate-end">
-                  {it.value}
-                </Text>
-              ) : (
-                it.value
-              ))}
+            {it.value !== undefined && (
+              <Text color={muted} wrap="truncate-end">
+                {it.value}
+              </Text>
+            )}
           </Box>
         );
       })}
@@ -430,12 +445,9 @@ const Hint = ({ children }: { children: ReactNode }) => (
   </Box>
 );
 
-const Flag = ({ on }: { on: boolean }) => (
-  <Text bold={on} dimColor={!on}>{on ? "[x]" : "[ ]"}</Text>
-);
-
 const NAV_HINT = "↑↓/jk select · Home/End · →/Enter open · ←/Esc back";
 const EDIT_HINT = "Enter - confirm · Esc - cancel";
+const MOVE_HINT = "↑↓/jk move the model · Enter - apply position · Esc - cancel";
 
 const PICKER_NOTE = "Order = order in /model (requires Claude Code ≥ 2.1.242). Each model is bound to its provider: the router sends it there. Read only from user/managed settings, not from project/local. Applies on the next claude launch.";
 const RESTRICTED = "! The config has availableModels - it may hide rows from this list.";
@@ -667,6 +679,10 @@ function PickerScreen({
   onBack: () => void;
 }) {
   const [edit, setEdit] = useState<{ index: number | null } | null>(null);
+  // "Change position": index of the entry being moved (null = browsing the list)
+  const [move, setMove] = useState<number | null>(null);
+  // where the moving entry would land - the current cursor in move mode
+  const [moveAt, setMoveAt] = useState(0);
   // measured before the early return below, and used only by the list branch
   const { rows, columns } = useTerminal();
   const chrome = useChrome();
@@ -691,16 +707,6 @@ function PickerScreen({
     const bare = (v: Record<string, string>, prov: RouterProvider) => {
       const id = (v.model ?? "").trim();
       return strip1m(id.startsWith(`${prov.id},`) ? id.slice(prov.id.length + 1) : id);
-    };
-
-    const move = (d: -1 | 1) => {
-      if (idx === null) return;
-      const j = idx + d;
-      if (j < 0 || j >= options.length) return "No further to move";
-      const next = [...options];
-      [next[idx], next[j]] = [next[j]!, next[idx]!];
-      save(next, replace, "Order changed");
-      close();
     };
 
     const actions: FormAction[] = [
@@ -756,8 +762,16 @@ function PickerScreen({
         : []),
       ...(idx !== null
         ? [
-            { label: "↑ Up", run: () => move(-1) },
-            { label: "↓ Down", run: () => move(1) },
+            {
+              // drop into the list: the row follows the cursor, Enter puts it there
+              label: "⇄ Change position",
+              run: () => {
+                stickyCursor.set("picker", idx);
+                setMoveAt(idx);
+                setMove(idx);
+                close();
+              },
+            },
             {
               label: "✖ Delete",
               run: () => {
@@ -802,63 +816,100 @@ function PickerScreen({
     save(options, !replace, "");
   };
 
-  const items: MenuItem[] = [
-    {
-      label: "Hide built-in list",
-      value: <Flag on={replace} />,
-      onSelect: toggleReplace,
-      onLeft: toggleReplace,
-      onRight: toggleReplace,
-    },
-    ...options.map((o, i): MenuItem => {
-      const s = splitModel(o.model, providers);
-      const name = s.provider?.name ?? o.description ?? "";
-      const ctx = s.provider ? Number(s.provider.contexts[s.id]) : 0;
-      return {
-        label: `${i + 1}. ${o.label || o.model}`,
-        value: [name, ctx > 0 ? fmtTokens(ctx) : ""].filter(Boolean).join(" · ") || undefined,
-        onSelect: () => setEdit({ index: i }),
-      };
-    }),
-    { label: "+ Add model", onSelect: () => setEdit({ index: null }) },
-    ...(importable.length
+  // "Change position": the entry is lifted out of the list and re-inserted at the
+  // cursor; only the models are listed here, so the cursor index IS the model index
+  const at = clampIndex(moveAt, options.length);
+  const shown =
+    move !== null && options.length > 0
       ? [
-          {
-            label: "⇩ Import from provider aliases",
-            value: `+${importable.length}`,
-            onSelect: () =>
-              save([...options, ...importable], replace, `Models added: ${importable.length}`),
-          } satisfies MenuItem,
+          ...options.filter((_, i) => i !== move).slice(0, at),
+          options[move]!,
+          ...options.filter((_, i) => i !== move).slice(at),
         ]
-      : []),
-    { label: "← Back", onSelect: onBack },
-  ];
+      : null;
 
+  /** saves the order with the entry at `to` (the cursor row) */
+  const commit = (to: number) => {
+    if (move === null) return;
+    const p = clampIndex(to, options.length);
+    const rest = options.filter((_, i) => i !== move);
+    save([...rest.slice(0, p), options[move]!, ...rest.slice(p)], replace, "Position changed");
+    stickyCursor.set("picker", p + 1); // the normal list has the toggle row on top
+    setMove(null);
+  };
+  const cancelMove = () => {
+    if (move !== null) stickyCursor.set("picker", move + 1);
+    setMove(null);
+  };
+
+  const rowValue = (o: PickerEntry) => {
+    const s = splitModel(o.model, providers);
+    const name = s.provider?.name ?? o.description ?? "";
+    const ctx = s.provider ? Number(s.provider.contexts[s.id]) : 0;
+    return [name, ctx > 0 ? fmtTokens(ctx) : ""].filter(Boolean).join(" · ") || undefined;
+  };
+
+  const items: MenuItem[] = shown
+    ? shown.map((o, i): MenuItem => ({
+        label: `${i === at ? "" : " "} ${i + 1}. ${o.label || o.model}`,
+        value: rowValue(o),
+        onSelect: () => commit(i),
+      }))
+    : [
+        {
+          label: "Hide built-in list",
+          flag: replace,
+          onSelect: toggleReplace,
+          onLeft: toggleReplace,
+          onRight: toggleReplace,
+        },
+        ...options.map((o, i): MenuItem => ({
+          label: `${i + 1}. ${o.label || o.model}`,
+          value: rowValue(o),
+          onSelect: () => setEdit({ index: i }),
+        })),
+        { label: "+ Add model", onSelect: () => setEdit({ index: null }) },
+        ...(importable.length
+          ? [
+              {
+                label: "⇩ Import from provider aliases",
+                value: `+${importable.length}`,
+                onSelect: () =>
+                  save([...options, ...importable], replace, `Models added: ${importable.length}`),
+              } satisfies MenuItem,
+            ]
+          : []),
+        { label: "← Back", onSelect: onBack },
+      ];
+
+  const hint = shown ? MOVE_HINT : NAV_HINT;
   const { reserved, showNote, showHint } = chromeFor({
     rows,
     columns,
     // app frame, title, and the warning line, which wraps on a narrow terminal
     head: chrome + 2 + (restricted ? textRows(RESTRICTED, columns) : 0),
-    hint: NAV_HINT,
+    hint,
     note: PICKER_NOTE,
   });
 
   return (
     <Box flexDirection="column">
       <Text bold wrap="truncate-end">
-        Model list in /model
+        {shown ? "Model list in /model — choose position" : "Model list in /model"}
       </Text>
       <Box marginTop={1}>
         <Menu
+          key={shown ? "move" : "list"} // remount so the cursor starts where the entry is
           items={items}
-          onBack={onBack}
+          onBack={shown ? cancelMove : onBack}
           cursorKey="picker"
           reserved={reserved}
+          onCursor={shown ? setMoveAt : undefined}
         />
       </Box>
       {restricted && <Text dimColor>{RESTRICTED}</Text>}
       {showNote ? <Hint>{PICKER_NOTE}</Hint> : null}
-      {showHint ? <Hint>{NAV_HINT}</Hint> : null}
+      {showHint ? <Hint>{hint}</Hint> : null}
     </Box>
   );
 }
@@ -908,7 +959,7 @@ function Settings({
   const items: MenuItem[] = [
     {
       label: "Privacy: disable everything",
-      value: <Flag on={allPrivate} />,
+      flag: allPrivate,
       onSelect: () =>
         apply(
           Object.fromEntries(PRIVACY_KEYS.map((k) => [k, allPrivate ? null : "1"])),
@@ -920,18 +971,18 @@ function Settings({
     ...BOOL_SETTINGS.map((s): MenuItem => {
       const on = isOn(env, s.key);
       const toggle = () => apply({ [s.key]: on ? null : "1" }, `${s.label}: ${on ? "off" : "on"}`);
-      return { label: s.label, value: <Flag on={on} />, onSelect: toggle, onLeft: toggle, onRight: toggle };
+      return { label: s.label, flag: on, onSelect: toggle, onLeft: toggle, onRight: toggle };
     }),
     {
       label: "Hide “Not logged in” notice",
-      value: <Flag on={router.hideLogin} />,
+      flag: router.hideLogin,
       onSelect: onHideLogin,
       onLeft: onHideLogin,
       onRight: onHideLogin,
     },
     {
       label: "1M suffix in /model (Beta)",
-      value: <Flag on={router.suffix1m} />,
+      flag: router.suffix1m,
       onSelect: onSuffix1m,
       onLeft: onSuffix1m,
       onRight: onSuffix1m,
@@ -1085,14 +1136,11 @@ function ToolsScreen({
       const t = () => toggle(e.name);
       return {
         label: e.name,
+        flag: on,
         value: (
-          <Text>
-            <Flag on={on} />
-            <Text dimColor>
-              {"  "}
-              {e.group}
-              {e.tokens ? ` · ~${kTok(e.tokens)} tok` : ""}
-            </Text>
+          <Text dimColor>
+            {e.group}
+            {e.tokens ? ` · ~${kTok(e.tokens)} tok` : ""}
           </Text>
         ),
         onSelect: t,
@@ -1383,11 +1431,6 @@ function RouterScreen({
 
   const toggle = () => (router.enabled ? turnOff() : turnOn());
 
-  const none = () =>
-    run(async () => {
-      notify(true, "Meow~");
-    });
-
   const applyPort = (text: string) =>
     run(async () => {
       const port = Number(text);
@@ -1404,6 +1447,19 @@ function RouterScreen({
       if (!setRouter(next) || !commit(env.cfg, "")) return;
       const ok = await startRouter(next);
       notify(ok, ok ? `Port: ${port} - restart Claude Code` : "Router did not start: see the log");
+    });
+
+  const toggleAuto = () =>
+    run(async () => {
+      if (auto) {
+        removeAutostart();
+        setAuto(false);
+        notify(true, "Autostart: off - removed from Windows startup");
+      } else {
+        const ok = installAutostart();
+        setAuto(autostartInstalled());
+        notify(ok, ok ? "Autostart: on - router starts hidden with Windows" : "Autostart: could not write the startup entry");
+      }
     });
 
   const toggleScale = () => {
@@ -1652,6 +1708,7 @@ function RouterScreen({
       notify(hits.length > 0, hits.length ? `${wsProvider.name}: ${hits.length} results OK` : `${wsProvider.name}: no results`);
     });
 
+  const routerStatus = `${alive === null ? "…" : alive ? "● running" : "○ stopped"} · 127.0.0.1:${router.port}${auto ? " · autostart" : ""}`;
   let title = "Router";
   let items: MenuItem[];
   let note: string | undefined;
@@ -1677,7 +1734,8 @@ function RouterScreen({
     items = [
       {
         label: "WebSearch Hook",
-        value: busy ? <Text dimColor>working…</Text> : <Flag on={ws.enabled} />,
+        flag: ws.enabled,
+        value: busy ? <Text dimColor>working…</Text> : undefined,
         onSelect: toggleHook,
         onLeft: toggleHook,
         onRight: toggleHook,
@@ -1729,20 +1787,34 @@ function RouterScreen({
     ];
     hint = `● - provider of the chosen model · ${NAV_HINT}`;
   } else {
-    const status = `${alive === null ? "…" : alive ? "● running" : "○ stopped"} · 127.0.0.1:${router.port}${auto ? " · autostart" : ""}`;
     note = ROUTER_NOTE;
+    head = chrome + 3; // title + status line + margin
     items = [
-      { label: "Status", value: status, onSelect: none},
       {
         label: "Router",
-        value: busy ? <Text dimColor>working…</Text> : <Flag on={router.enabled} />,
+        flag: router.enabled,
+        value: busy ? <Text dimColor>working…</Text> : undefined,
         onSelect: toggle,
         onLeft: toggle,
         onRight: toggle,
       },
       {
+        label: "Autostart",
+        flag: auto,
+        onSelect: toggleAuto,
+        onLeft: toggleAuto,
+        onRight: toggleAuto,
+      },
+      {
+        label: "Log system prompts",
+        flag: router.logSystemPrompts,
+        onSelect: toggleSysLog,
+        onLeft: toggleSysLog,
+        onRight: toggleSysLog,
+      },
+      {
         label: "Scale usage to context",
-        value: <Flag on={router.scaleUsage} />,
+        flag: router.scaleUsage,
         onSelect: toggleScale,
         onLeft: toggleScale,
         onRight: toggleScale,
@@ -1764,13 +1836,6 @@ function RouterScreen({
           <Text dimColor>Disable</Text>
         ),
         onSelect: () => setSub({ n: "search" }),
-      },
-      {
-        label: "Log system prompts",
-        value: <Flag on={router.logSystemPrompts} />,
-        onSelect: toggleSysLog,
-        onLeft: toggleSysLog,
-        onRight: toggleSysLog,
       },
       {
         label: "Providers",
@@ -1795,7 +1860,7 @@ function RouterScreen({
           ),
         onSelect: () => setEditPort(String(router.port)),
       },
-      { label: "View log", onSelect: () => setSub({ n: "log" }) },
+      { label: "Logs", onSelect: () => setSub({ n: "log" }) },
       { label: "← Back", onSelect: onBack },
     ];
     hint = editPort !== null ? `Digits only · ${EDIT_HINT}` : "Enter/←/→ toggle or change · Esc back";
@@ -1807,6 +1872,7 @@ function RouterScreen({
       <Text bold wrap="truncate-end">
         {title}
       </Text>
+      {sub.n === "home" ? <Text dimColor wrap="truncate-end">{routerStatus}</Text> : null}
       <Box marginTop={1}>
         <Menu
           items={items}
