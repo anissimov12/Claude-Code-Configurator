@@ -615,7 +615,7 @@ function ProviderForm({
     { key: "model", label: "Primary model (optional)" },
     ...ALIASES.map((a) => ({
       key: a.key as string,
-      label: `Alias: ${a.name}${a.key === "haiku" ? " (background tasks)" : ""}`,
+      label: `Alias: ${a.name}`,
     })),
   ];
 
@@ -1585,7 +1585,7 @@ function RouterScreen({
       { key: "model", label: "Primary model (fallback)" },
       ...ALIASES.map((a) => ({
         key: a.key as string,
-        label: `Alias: ${a.name}${a.key === "haiku" ? " (background tasks)" : ""}`,
+        label: `Alias: ${a.name}`,
       })),
       { key: "maxTokens", label: "Max output tokens (cap)" },
     ];
@@ -2038,16 +2038,16 @@ export function App({ initial, routerInitial }: { initial: Json; routerInitial?:
           reserved={mainChrome.reserved}
           items={[
             {
-              label: "Router",
+              label: "⇄ Router",
               value: router.enabled
                 ? `● on · ${activeOf(router)?.name ?? "no provider"}`
                 : "off",
               onSelect: () => go({ name: "router" }),
             },
-            { label: "Direct Provider", value: router.enabled ? "via Router" : current.name, onSelect: () => go({ name: "providers" }) },
-            { label: "Models (/models)", value: `${picker.options.length} items`, onSelect: () => go({ name: "picker" }) },
-            { label: "Settings (for claude)", onSelect: () => go({ name: "settings" }) },
-            { label: "Show current config", onSelect: () => go({ name: "view" }) },
+            { label: "⇉ Connection", value: router.enabled ? "via Router" : current.name, onSelect: () => go({ name: "providers" }) },
+            { label: "≅ Models (/models)", value: `${picker.options.length} items`, onSelect: () => go({ name: "picker" }) },
+            { label: "⚙ Settings (for claude)", onSelect: () => go({ name: "settings" }) },
+            { label: "❥ Show current config", onSelect: () => go({ name: "view" }) },
           ]}
         />
         {mainChrome.showHint ? <Hint>{mainHint}</Hint> : null}
