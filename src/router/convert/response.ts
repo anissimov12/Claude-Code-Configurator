@@ -1,3 +1,7 @@
+/*   Copyright (C) 2026 myryafka     .
+.  Please preserve the attribution   .
+.      github.com/anissimov12       */
+
 import { rand } from "../system/util";
 import type { AnyObj } from "../system/types";
 import { scaleTok } from "../network/context";

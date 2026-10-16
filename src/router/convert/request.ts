@@ -1,3 +1,7 @@
+/*   Copyright (C) 2026 myryafka     .
+.  Please preserve the attribution   .
+.      github.com/anissimov12       */
+
 import type { AnyObj, RouterProvider } from "../system/types";
 
 export function systemText(sys: any): string {

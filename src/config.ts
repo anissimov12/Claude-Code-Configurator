@@ -1,3 +1,7 @@
+/*   Copyright (C) 2026 myryafka     .
+.  Please preserve the attribution   .
+.      github.com/anissimov12       */
+
 /* src/config.js (GLOBAL Configuration)*/
 
 import { homedir } from "node:os";
@@ -16,7 +20,7 @@ export const CONFIG_PATH =
     ? resolve(argv[fileIdx + 1]!.replace(/^~/, homedir()))
     : join(homedir(), ".claude", "settings.json");
 
-export const APP_VERSION = "0.3.3"; // injected at build time via package.json version
+export const APP_VERSION = "0.3.30"; // injected at build time via package.json version
 
 export function loadConfig(): Json {
   if (!existsSync(CONFIG_PATH)) return {};

@@ -1,3 +1,7 @@
+/*   Copyright (C) 2026 myryafka     .
+.  Please preserve the attribution   .
+.      github.com/anissimov12       */
+
 import { mkdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { PID_FILE, ROUTER_DIR } from "../system/paths";
 import { loadRouter } from "../system/config";

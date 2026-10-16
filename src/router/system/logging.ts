@@ -1,3 +1,7 @@
+/*   Copyright (C) 2026 myryafka     .
+.  Please preserve the attribution   .
+.      github.com/anissimov12       */
+
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { LOG_FILE, ROUTER_DIR, SYSTEM_LOG_FILE } from "./paths";

@@ -1,7 +1,12 @@
 #!/usr/bin/env bun
+
+/*   Copyright (C) 2026 myryafka     .
+.  Please preserve the attribution   .
+.      github.com/anissimov12       */
+
 /* src/core.tsx (main point on running program) */
 import { render } from "ink";
-import { App } from "./cli/app";
+import { App, FocusRing } from "./cli/app";
 import { argv, CONFIG_PATH, loadConfig, type Json } from "./config";
 import { runRouter } from "./router";
 
@@ -34,6 +39,12 @@ if (argv.includes("--router")) {
   process.on("SIGINT", onSignal);
   process.on("SIGTERM", onSignal);
 
-  const app = render(<App initial={initial} />, { maxFps: 60 });
+  const app = render(
+    <>
+      <App initial={initial} />
+      <FocusRing />
+    </>,
+    { maxFps: 60 },
+  );
   void app.waitUntilExit();
 }

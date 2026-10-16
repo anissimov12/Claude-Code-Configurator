@@ -1,3 +1,6 @@
+/*   Copyright (C) 2026 myryafka     .
+.  Please preserve the attribution   .
+.      github.com/anissimov12       */
 
 import { homedir } from "node:os";
 import { join } from "node:path";

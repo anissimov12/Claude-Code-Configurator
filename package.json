@@ -1,8 +1,8 @@
 {
   "name": "claude-config",
-  "version": "0.3.2",
+  "version": "0.3.30",
   "type": "module",
-  "private": true,
+  "license": "PolyForm-Noncommercial-1.0.0",
   "scripts": {
     "start": "bun run src/core.tsx",
     "build": "bun build --compile src/core.tsx --outfile build/ccfg"

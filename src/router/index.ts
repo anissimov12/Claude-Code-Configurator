@@ -1,3 +1,7 @@
+/*   Copyright (C) 2026 myryafka     .
+.  Please preserve the attribution   .
+.      github.com/anissimov12       */
+
 /* src/router/index.ts */
 export * from "./system/paths";
 export * from "./system/types";

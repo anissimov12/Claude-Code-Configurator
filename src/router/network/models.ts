@@ -1,3 +1,7 @@
+/*   Copyright (C) 2026 myryafka     .
+.  Please preserve the attribution   .
+.      github.com/anissimov12       */
+
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { ACTIVE_FILE, ROUTER_DIR } from "../system/paths";
 import { ALIAS_KEYS, type RouterConfig, type RouterProvider } from "../system/types";

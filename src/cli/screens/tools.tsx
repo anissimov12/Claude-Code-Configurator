@@ -1,0 +1,129 @@
+/*   Copyright (C) 2026 myryafka     .
+.  Please preserve the attribution   .
+.      github.com/anissimov12       */
+
+/* src/cli/screens/tools.tsx (enable/disable the tools sent to the model) */
+
+import { useEffect, useState } from "react";
+import { Box, Text } from "ink";
+import {
+  importToolsFromLog,
+  LEAN_DISABLED,
+  loadToolsCatalog,
+  SYSTEM_LOG_FILE,
+  toolEntries,
+  type RouterConfig,
+  type ToolCatalog,
+} from "../../router";
+import { Hint, Menu, type MenuItem } from "../ui/menu";
+import { chromeFor, useChrome, useTerminal } from "../ui/terminal";
+
+const kTok = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));
+
+export function ToolsScreen({
+  router,
+  setRouter,
+  notify,
+  onBack,
+}: {
+  router: RouterConfig;
+  setRouter: (next: RouterConfig) => boolean;
+  notify: (ok: boolean, text: string) => void;
+  onBack: () => void;
+}) {
+  const [cat, setCat] = useState<ToolCatalog>(() => loadToolsCatalog());
+  const { rows, columns } = useTerminal();
+  const hint = "↑↓/jk select · ←/→/Enter toggle · Esc back · applies to the next request";
+  const { reserved, showHint } = chromeFor({
+    rows,
+    columns,
+    head: useChrome() + 3, // app frame, title, summary line
+    hint,
+  });
+
+  // tools Claude Code announces appear here as soon as the router has seen a request
+  useEffect(() => {
+    const t = setInterval(() => setCat(loadToolsCatalog()), 2000);
+    return () => clearInterval(t);
+  }, []);
+
+  const entries = toolEntries(cat, router.disabledTools);
+  const off = new Set(router.disabledTools);
+  const enabled = entries.filter((e) => !off.has(e.name));
+  const sum = (list: typeof entries) => list.reduce((n, e) => n + e.tokens, 0);
+
+  const save = (disabledTools: string[], msg: string) => {
+    if (setRouter({ ...router, disabledTools })) notify(true, msg);
+  };
+  const toggle = (name: string) => {
+    const wasOff = off.has(name);
+    save(
+      wasOff ? router.disabledTools.filter((n) => n !== name) : [...router.disabledTools, name],
+      `${name}: ${wasOff ? "enabled" : "disabled"}: applies to the next request`,
+    );
+  };
+  const importLog = () => {
+    let r: ReturnType<typeof importToolsFromLog>;
+    try {
+      r = importToolsFromLog();
+    } catch (e) {
+      return notify(false, `Import failed: ${(e as Error).message}`);
+    }
+    if (r.ok) {
+      try {
+        setCat(loadToolsCatalog());
+      } catch {}
+      return notify(true, `Imported ${r.count} tools from system-prompts.log`);
+    }
+    const msg: Record<string, string> = {
+      missing: `${SYSTEM_LOG_FILE} does not exist yet - run Claude Code through the router first (with "Log system prompts")`,
+      empty: "system-prompts.log is empty - nothing to import",
+      "no-tools": "No tool definitions found in system-prompts.log (file is damaged or has no tools)",
+      unreadable: `Cannot read system-prompts.log${r.detail ? `: ${r.detail}` : ""}`,
+    };
+    notify(false, msg[r.reason] ?? "Import failed");
+  };
+  const items: MenuItem[] = [
+    { label: "Enable all", value: <Text dimColor>{entries.length} tools</Text>, onSelect: () => save([], "All tools enabled") },
+    {
+      label: "Lean preset",
+      value: <Text dimColor>disable rarely used</Text>,
+      onSelect: () => save([...LEAN_DISABLED], `Lean preset: ${LEAN_DISABLED.length} tools disabled`),
+    },
+    { label: "Import from system-prompts.log", onSelect: importLog },
+    ...entries.map((e): MenuItem => {
+      const on = !off.has(e.name);
+      const t = () => toggle(e.name);
+      return {
+        label: e.name,
+        flag: on,
+        value: (
+          <Text dimColor>
+            {e.group}
+            {e.tokens ? ` · ~${kTok(e.tokens)} tok` : ""}
+          </Text>
+        ),
+        onSelect: t,
+        onLeft: t,
+        onRight: t,
+      };
+    }),
+    { label: "← Back", onSelect: onBack },
+  ];
+
+  return (
+    <Box flexDirection="column">
+      <Text bold wrap="truncate-end">
+        Claude Tools Enable (BETA)
+      </Text>
+      <Text dimColor wrap="truncate-end">
+        Sent to model: {enabled.length}/{entries.length} tools · ~{kTok(sum(enabled))} of ~{kTok(sum(entries))} tok/request
+        {entries.some((e) => !e.tokens) ? " · sizes appear after the 1st request" : ""}
+      </Text>
+      <Box marginTop={1}>
+        <Menu items={items} onBack={onBack} cursorKey="tools" reserved={reserved} />
+      </Box>
+      {showHint ? <Hint>{hint}</Hint> : null}
+    </Box>
+  );
+}

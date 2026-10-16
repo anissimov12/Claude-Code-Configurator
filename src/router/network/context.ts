@@ -1,3 +1,7 @@
+/*   Copyright (C) 2026 myryafka     .
+.  Please preserve the attribution   .
+.      github.com/anissimov12       */
+
 import type { RouterConfig, RouterProvider } from "../system/types";
 
 /** the window Claude Code assumes for every model name it does not know */

@@ -1,3 +1,7 @@
+/*   Copyright (C) 2026 myryafka     .
+.  Please preserve the attribution   .
+.      github.com/anissimov12       */
+
 /* src/router/websearch.ts (WebSearch hook) */
 import { randomBytes } from "node:crypto";
 

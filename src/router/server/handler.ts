@@ -1,3 +1,7 @@
+/*   Copyright (C) 2026 myryafka     .
+.  Please preserve the attribution   .
+.      github.com/anissimov12       */
+
 import { statSync } from "node:fs";
 import { APP_ID, CFG_FILE } from "../system/paths";
 import { log, logSystemPrompt } from "../system/logging";
