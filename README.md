@@ -86,4 +86,4 @@ Tested against Claude Code **v2.1.242 - v2.1.296**
 
 ## License
 
-Distributed under the **PolyForm Noncommercial 1.0.0** license - see [LICENSE](LICENSE). Please keep it that way: non-commercial use only.
+Distributed under the **PolyForm Noncommercial 1.0.0** license - see [LICENSE](LICENSE.txt). Please keep it that way: non-commercial use only.
