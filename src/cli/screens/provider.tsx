@@ -2,7 +2,7 @@
 .  Please preserve the attribution   .
 .      github.com/anissimov12       */
 
-/* src/cli/screens/provider-form.tsx (direct provider: Base URL, key, model aliases) */
+/* src/cli/screens/provider.tsx (direct provider: Base URL, key, model aliases) */
 
 import { Form, type FieldDef } from "../ui/form";
 import { ALIASES, type FormValues, type Provider } from "../data/providers";

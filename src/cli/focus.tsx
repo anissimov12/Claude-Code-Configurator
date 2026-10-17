@@ -2,7 +2,7 @@
 .  Please preserve the attribution   .
 .      github.com/anissimov12       */
 
-/* src/cli/focus-ring.tsx (the little "Made by …" that shows up on a secret key sequence) */
+/* src/cli/focus.tsx (the little "Made by …" that shows up on a secret key sequence) */
 
 import { useEffect, useRef, useState } from "react";
 import { Box, Text, useInput, useStdout } from "ink";
