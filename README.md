@@ -7,7 +7,7 @@
 [![Language](https://img.shields.io/badge/Language-TypeScript%205.x-white?style=flat-square&labelColor=black&color=white&logo=typescript&logoColor=white)]()
 [![Built with](https://img.shields.io/badge/Built%20with-Ink%20%2B%20React-white?style=flat-square&labelColor=black&color=white)]()
 [![Proxy](https://img.shields.io/badge/Proxy-Local%20only%20(127.0.0.1)-white?style=flat-square&labelColor=black&color=white)]()
-[![License](https://img.shields.io/badge/License-PolyForm%20Noncommercial%201.0.0-white?style=flat-square&labelColor=black&color=white)](LICENSE)
+[![License](https://img.shields.io/badge/License-PolyForm%20Noncommercial%201.0.0-white?style=flat-square&labelColor=black&color=white)](LICENSE.txt)
 
 ## Features
 
