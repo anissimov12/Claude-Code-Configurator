@@ -69,7 +69,7 @@ export const PROVIDERS: Provider[] = [
   {
     id: "zai", name: "Z.AI (GLM)", kind: "preset",
     baseUrl: "https://api.z.ai/api/anthropic",
-    models: {model: ""},
+    models: none,
   },
   {
     id: "minimax", name: "MiniMax", kind: "preset",

@@ -1,6 +1,6 @@
 {
   "name": "@myryafka/claude-config",
-  "version": "0.3.31",
+  "version": "0.3.33",
   "description": "Terminal configurator for Claude Code: provider presets, /model management, env settings, and a local Anthropic-to-OpenAI router with WebSearch hook and tools filter",
   "type": "module",
   "license": "PolyForm-Noncommercial-1.0.0",
@@ -9,7 +9,7 @@
   },
   "files": [
     "bin",
-    "LICENSE",
+    "LICENSE.txt",
     "claude.req.version",
     "README.md"
   ],
@@ -25,8 +25,5 @@
     "react": "^19.0.0",
     "react-devtools-core": "^8.0.0",
     "typescript": "^5.6.0"
-  },
-  "dependencies": {
-    "user": "^0.0.0"
   }
 }

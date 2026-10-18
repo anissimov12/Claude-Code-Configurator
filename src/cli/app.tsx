@@ -22,14 +22,14 @@ import { fmtTokens, readPicker, splitModel, strip1m, writePicker, type PickerEnt
 import { activeOf } from "./data/router";
 import { Hint, Menu, NAV_HINT } from "./ui/menu";
 import { chromeFor, ChromeContext, textRows, useTerminal } from "./ui/terminal";
-import { ProviderForm } from "./screens/provider-form";
+import { ProviderForm } from "./screens/provider";
 import { PickerScreen } from "./screens/picker";
 import { Settings } from "./screens/settings";
 import { RouterScreen } from "./screens/router";
 import { ToolsScreen } from "./screens/tools";
 import { ViewScreen } from "./screens/view";
 
-export { FocusRing } from "./focus-ring";
+export { FocusRing } from "./focus";
 
 type Screen =
   | { name: "main" }

@@ -10,8 +10,6 @@ import { loadLastProvider } from "../network/models";
 import { errorResponse, handleRequest } from "./handler";
 import { listenNode } from "./node";
 
-// the router handler speaks WHATWG Request/Response, so the same code runs on
-// Bun (Bun.serve) and Node (node:http bridge). We just pick the host we run on.
 const isBun = typeof (globalThis as any).Bun !== "undefined";
 
 export function runRouter() {

@@ -16,9 +16,7 @@ export const RUN_NAME = "ClaudeConfigRouter";
 export const WSCRIPT = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "wscript.exe");
 export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-/** command that starts this very program in router mode (compiled .exe, `bun script`, or `node bin/ccfg.mjs`) */
 export function selfCommand(): string[] {
-  // on Node there is no Bun.main - fall back to the entry script (process.argv[1])
   const main = String((globalThis as any).Bun?.main ?? process.argv[1] ?? "");
   const compiled = /~BUN|\$bunfs/i.test(main);
   return compiled || !main ? [process.execPath, "--router"] : [process.execPath, main, "--router"];
