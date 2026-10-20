@@ -11,6 +11,8 @@ export const toolName = (t: any) => str(t?.name ?? t?.type).trim();
 export const isServerSearchTool = (name: string, t?: any) =>
   name === "web_search" || /^web_search/i.test(str(t?.type));
 
+export const isMcpPluginTool = (name: string) => /^(mcp_|plugin_)/i.test(name.trim());
+
 /** one tool definition of an Anthropic request -> name + sizes */
 export function parseTool(t: any): ToolInfo | null {
   const name = toolName(t);

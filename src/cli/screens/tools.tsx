@@ -8,6 +8,7 @@ import { useEffect, useState } from "react";
 import { Box, Text } from "ink";
 import {
   importToolsFromLog,
+  isMcpPluginTool,
   LEAN_DISABLED,
   loadToolsCatalog,
   SYSTEM_LOG_FILE,
@@ -15,6 +16,7 @@ import {
   type RouterConfig,
   type ToolCatalog,
 } from "../../router";
+import { Shine } from "../ui/badge";
 import { Hint, Menu, type MenuItem } from "../ui/menu";
 import { chromeFor, useChrome, useTerminal } from "../ui/terminal";
 
@@ -47,21 +49,31 @@ export function ToolsScreen({
     return () => clearInterval(t);
   }, []);
 
-  const entries = toolEntries(cat, router.disabledTools);
+  const allEntries = toolEntries(cat, router.disabledTools);
   const off = new Set(router.disabledTools);
-  const enabled = entries.filter((e) => !off.has(e.name));
+  const isOff = (name: string) => off.has(name) || (router.ignoreMcp && isMcpPluginTool(name));
+  // Ignore MCP drops them wholesale: no point listing them row by row
+  const entries = router.ignoreMcp ? allEntries.filter((e) => !isMcpPluginTool(e.name)) : allEntries;
+  const enabled = entries.filter((e) => !isOff(e.name));
   const sum = (list: typeof entries) => list.reduce((n, e) => n + e.tokens, 0);
+  const dropped = entries.length - enabled.length;
+  const hiddenMcp = allEntries.length - entries.length;
 
-  const save = (disabledTools: string[], msg: string) => {
-    if (setRouter({ ...router, disabledTools })) notify(true, msg);
+  const save = (patch: Partial<RouterConfig>, msg: string) => {
+    if (setRouter({ ...router, ...patch })) notify(true, msg);
   };
   const toggle = (name: string) => {
     const wasOff = off.has(name);
     save(
-      wasOff ? router.disabledTools.filter((n) => n !== name) : [...router.disabledTools, name],
+      { disabledTools: wasOff ? router.disabledTools.filter((n) => n !== name) : [...router.disabledTools, name] },
       `${name}: ${wasOff ? "enabled" : "disabled"}: applies to the next request`,
     );
   };
+  const toggleIgnoreMcp = () =>
+    save(
+      { ignoreMcp: !router.ignoreMcp },
+      `Ignore MCP: ${router.ignoreMcp ? "off" : "on"}`,
+    );
   const importLog = () => {
     let r: ReturnType<typeof importToolsFromLog>;
     try {
@@ -84,15 +96,22 @@ export function ToolsScreen({
     notify(false, msg[r.reason] ?? "Import failed");
   };
   const items: MenuItem[] = [
-    { label: "Enable all", value: <Text dimColor>{entries.length} tools</Text>, onSelect: () => save([], "All tools enabled") },
+    { label: "Enable all", value: <Text dimColor>{entries.length} tools</Text>, onSelect: () => save({ disabledTools: [] }, "All tools enabled") },
     {
       label: "Lean preset",
       value: <Text dimColor>disable rarely used</Text>,
-      onSelect: () => save([...LEAN_DISABLED], `Lean preset: ${LEAN_DISABLED.length} tools disabled`),
+      onSelect: () => save({ disabledTools: [...LEAN_DISABLED] }, `Lean preset: ${LEAN_DISABLED.length} tools disabled`),
     },
     { label: "Import from system-prompts.log", onSelect: importLog },
+    {
+      label: "Ignore MCP (mcp_..., plugin_...)",
+      flag: router.ignoreMcp,
+      onSelect: toggleIgnoreMcp,
+      onLeft: toggleIgnoreMcp,
+      onRight: toggleIgnoreMcp,
+    },
     ...entries.map((e): MenuItem => {
-      const on = !off.has(e.name);
+      const on = !isOff(e.name);
       const t = () => toggle(e.name);
       return {
         label: e.name,
@@ -114,10 +133,12 @@ export function ToolsScreen({
   return (
     <Box flexDirection="column">
       <Text bold wrap="truncate-end">
-        Claude Tools Enable (BETA)
+        Claude Tools Enable <Shine text="(BETA)" />
       </Text>
       <Text dimColor wrap="truncate-end">
         Sent to model: {enabled.length}/{entries.length} tools · ~{kTok(sum(enabled))} of ~{kTok(sum(entries))} tok/request
+        {hiddenMcp > 0 ? ` · ${hiddenMcp} mcp_/plugin_ hidden` : ""}
+        {dropped > 0 ? ` · ${dropped} disabled` : ""}
         {entries.some((e) => !e.tokens) ? " · sizes appear after the 1st request" : ""}
       </Text>
       <Box marginTop={1}>

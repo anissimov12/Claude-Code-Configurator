@@ -89,7 +89,7 @@ export async function handleMessages(req: Request, cfg: RouterConfig): Promise<R
   const tag = `${incoming || "(none)"} -> ${provider.id},${model}${window ? ` [ctx ${window} ${ctxSrc}]` : ""}`;
   if (cfg.logSystemPrompts) logSystemPrompt(body, "MESSAGES", tag); // always the full, unfiltered request
   recordTools(parseTools(body.tools));
-  const toolFilter = applyToolFilter(body, cfg.disabledTools);
+  const toolFilter = applyToolFilter(body, cfg.disabledTools, cfg.ignoreMcp);
   body = toolFilter.body;
   const t0 = Date.now();
   const ac = new AbortController();
@@ -199,7 +199,7 @@ export async function handleRequest(
     const t = cfg.scaleUsage ? resolveModel(cfg, str(body.model), getLastProvider()) : null;
     if (t) k = scaleFor(capWindow(await contextFor(t.provider, t.model), cfg), nativeFor(str(body.model), req));
     if (cfg.logSystemPrompts) logSystemPrompt(body, "COUNT_TOKENS", str(body.model) || "(none)");
-    const estimate = estimateTokens(applyToolFilter(body, cfg.disabledTools).body);
+    const estimate = estimateTokens(applyToolFilter(body, cfg.disabledTools, cfg.ignoreMcp).body);
     const reported = scaleTok(estimate, k);
     const window = t ? capWindow(await contextFor(t.provider, t.model), cfg) : 0;
     const realPct = window > 0 ? `${(estimate / window * 100).toFixed(2)}%` : "n/a";

@@ -2,14 +2,21 @@
 .  Please preserve the attribution   .
 .      github.com/anissimov12       */
 
-/* src/cli/screens/settings.tsx (privacy flags, 1M suffix, max context, numerics) */
+/* src/cli/screens/settings.tsx (permission modes, privacy flags, 1M suffix, max context, numerics) */
 
 import { useState } from "react";
 import { Box, Text, useInput } from "ink";
 import TextInput from "ink-text-input";
 import type { Env } from "../../config";
 import type { RouterConfig } from "../../router";
-import { BOOL_SETTINGS, isOn, NUM_SETTINGS, PRIVACY_KEYS } from "../data/settings";
+import {
+  BOOL_SETTINGS,
+  isOn,
+  modeLabel,
+  NUM_SETTINGS,
+  PRIVACY_KEYS,
+  type DefaultMode,
+} from "../data/settings";
 import { EDIT_HINT, Hint, Menu, type MenuItem } from "../ui/menu";
 import { chromeFor, useChrome, useTerminal } from "../ui/terminal";
 
@@ -17,6 +24,10 @@ export function Settings({
   env,
   apply,
   router,
+  mode,
+  autoModeOff,
+  onMode,
+  onAutoMode,
   onMaxContext,
   onHideLogin,
   onSuffix1m,
@@ -25,6 +36,10 @@ export function Settings({
   env: Env;
   apply: (changes: Record<string, string | null>, msg: string) => void;
   router: RouterConfig;
+  mode: DefaultMode | null;
+  autoModeOff: boolean;
+  onMode: (step: number) => void;
+  onAutoMode: () => void;
   onMaxContext: (text: string) => void;
   onHideLogin: () => void;
   onSuffix1m: () => void;
@@ -77,11 +92,32 @@ export function Settings({
       onRight: onHideLogin,
     },
     {
-      label: "1M suffix in /model (Beta)",
+      label: "1M suffix in /model",
+      badge: "(BETA)",
       flag: router.suffix1m,
       onSelect: onSuffix1m,
       onLeft: onSuffix1m,
       onRight: onSuffix1m,
+    },
+    {
+      label: "Disable auto mode",
+      badge: "(NEW)",
+      flag: autoModeOff,
+      onSelect: onAutoMode,
+      onLeft: onAutoMode,
+      onRight: onAutoMode,
+    },
+    {
+      label: "Default permission mode",
+      badge: "(NEW)",
+      value: mode ? (
+        <Text>{modeLabel(mode)}</Text>
+      ) : (
+        <Text dimColor>default (manual)</Text>
+      ),
+      onSelect: () => onMode(1),
+      onLeft: () => onMode(-1),
+      onRight: () => onMode(1),
     },
     {
       label: "Max context, all models",

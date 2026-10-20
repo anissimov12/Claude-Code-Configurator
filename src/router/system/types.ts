@@ -21,6 +21,13 @@ export interface RouterModels {
   haiku: string;
 }
 
+/** manual sampling knobs for one model, sent upstream as-is ("" = not set) */
+export interface ModelSampling {
+  temperature?: string;
+  topP?: string;
+  topK?: string;
+}
+
 export interface RouterProvider {
   id: string; // used in "id,model"
   name: string;
@@ -30,6 +37,10 @@ export interface RouterProvider {
   models: RouterModels;
   /** manual context window per model name, in tokens (empty = ask the provider) */
   contexts: Record<string, string>;
+  /** context window last reported by the provider (written by the router; manual contexts wins) */
+  probed?: Record<string, string>;
+  /** manual sampling per model name (Model Settings in the /model editor) */
+  sampling?: Record<string, ModelSampling>;
 }
 
 export interface RouterConfig {
@@ -49,6 +60,8 @@ export interface RouterConfig {
   logSystemPrompts: boolean;
   /** tools that are NOT forwarded to the model (Claude Code never sees them as unavailable, the model just cannot call them) */
   disabledTools: string[];
+  /** drop every MCP / plugin tool (mcp_..., plugin_...) from requests - off unless turned on in the tools screen */
+  ignoreMcp: boolean;
   /** WebSearch hook: Claude Code's web_search server-tool calls are answered via a search provider */
   webSearch: WebSearchConfig;
   providers: RouterProvider[];

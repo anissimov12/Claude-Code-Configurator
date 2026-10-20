@@ -5,7 +5,7 @@
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { CFG_FILE, DEFAULT_PORT, ROUTER_DIR } from "./paths";
 import { rand, str } from "./util";
-import type { AnyObj, RouterConfig, RouterProvider } from "./types";
+import type { AnyObj, ModelSampling, RouterConfig, RouterProvider } from "./types";
 import { parseWebSearch } from "../websearch";
 import { isServerSearchTool } from "../tools/parse";
 
@@ -31,6 +31,30 @@ export function parseNames(x: unknown): string[] {
   return out;
 }
 
+const SAMPLING_KEYS: [keyof ModelSampling, string][] = [
+  ["temperature", "temperature"],
+  ["topP", "top_p"],
+  ["topK", "top_k"],
+];
+
+/** per-model sampling numbers: any number (temperature can be 0); empty = not set */
+export function parseSampling(x: unknown): Record<string, ModelSampling> | undefined {
+  if (!x || typeof x !== "object") return undefined;
+  const out: Record<string, ModelSampling> = {};
+  for (const [name, row] of Object.entries(x as AnyObj)) {
+    if (!name || !row || typeof row !== "object") continue;
+    const s: ModelSampling = {};
+    for (const [key, rawKey] of SAMPLING_KEYS) {
+      const v = (row as AnyObj)[key] ?? (row as AnyObj)[rawKey];
+      if (v === undefined || v === null || str(v).trim() === "") continue;
+      const n = Number(v);
+      if (Number.isFinite(n)) s[key] = String(n);
+    }
+    if (Object.keys(s).length) out[name] = s;
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
 export function loadRouter(): RouterConfig {
   let raw: AnyObj = {};
   try {
@@ -54,6 +78,11 @@ export function loadRouter(): RouterConfig {
         haiku: str(p.models?.haiku),
       },
       contexts: parseContexts(p.contexts),
+      probed: (() => {
+        const x = parseContexts(p.probed);
+        return Object.keys(x).length ? x : undefined;
+      })(),
+      sampling: parseSampling(p.sampling),
     }));
   const port = Number(raw.port);
   return {
@@ -67,6 +96,7 @@ export function loadRouter(): RouterConfig {
     suffix1m: raw.suffix1m === true,
     logSystemPrompts: raw.logSystemPrompts === true, // on by default
     disabledTools: parseNames(raw.disabledTools).filter((n) => !isServerSearchTool(n)),
+    ignoreMcp: raw.ignoreMcp === true,
     webSearch: parseWebSearch(raw.webSearch),
     providers,
     backup: raw.backup && typeof raw.backup === "object" ? raw.backup : undefined,

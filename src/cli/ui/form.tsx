@@ -32,6 +32,7 @@ export function Form({
   actions,
   onBack,
   note,
+  topNote,
   menuKey,
 }: {
   title: string;
@@ -40,6 +41,8 @@ export function Form({
   actions: FormAction[];
   onBack: () => void;
   note?: string;
+  /** a dim remark right under the title (reserved into the chrome) */
+  topNote?: string;
   menuKey?: string;
 }) {
   const [v, setV] = useState<Record<string, string>>(initial);
@@ -50,7 +53,11 @@ export function Form({
   const { rows, columns } = useTerminal();
   const hint = editing ? EDIT_HINT : NAV_HINT;
   const head =
-    useChrome() + 2 + (error ? textRows(`✗ ${error}`, columns) : 0) + (busy ? 1 : 0);
+    useChrome() +
+    2 +
+    (topNote ? 1 + textRows(topNote, columns) : 0) +
+    (error ? textRows(`✗ ${error}`, columns) : 0) +
+    (busy ? 1 : 0);
   const { reserved, showNote, showHint } = chromeFor({ rows, columns, head, hint, note });
 
   useInput(
@@ -128,6 +135,11 @@ export function Form({
       <Text bold wrap="truncate-end">
         {title}
       </Text>
+      {topNote ? (
+        <Text dimColor wrap="wrap">
+          {topNote}
+        </Text>
+      ) : null}
       <Box marginTop={1}>
         <Menu
           items={items}

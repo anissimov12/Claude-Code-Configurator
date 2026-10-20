@@ -6,8 +6,15 @@
 
 import { useState } from "react";
 import { Box, Text } from "ink";
-import { fetchContextWindow, readActiveId, type RouterConfig, type RouterProvider } from "../../router";
-import { fmtTokens, provLabel, splitModel, strip1m, type PickerEntry } from "../data/picker";
+import {
+  fetchContextWindow,
+  knownContext,
+  readActiveId,
+  type ModelSampling,
+  type RouterConfig,
+  type RouterProvider,
+} from "../../router";
+import { describeRow, fmtTokens, provLabel, splitModel, strip1m, type PickerEntry } from "../data/picker";
 import { Form, type FieldDef, type FormAction } from "../ui/form";
 import { Hint, Menu, MOVE_HINT, NAV_HINT, type MenuItem } from "../ui/menu";
 import { chromeFor, clampIndex, stickyCursor, textRows, useChrome, useTerminal } from "../ui/terminal";
@@ -42,7 +49,7 @@ export function PickerScreen({
   notify: (ok: boolean, text: string) => void;
   onBack: () => void;
 }) {
-  const [edit, setEdit] = useState<{ index: number | null } | null>(null);
+  const [edit, setEdit] = useState<{ index: number | null; mode?: "sampling" } | null>(null);
   // "Change position": index of the entry being moved (null = browsing the list)
   const [move, setMove] = useState<number | null>(null);
   // where the moving entry would land - the current cursor in move mode
@@ -73,6 +80,69 @@ export function PickerScreen({
       return strip1m(id.startsWith(`${prov.id},`) ? id.slice(prov.id.length + 1) : id);
     };
 
+    // "Model Settings": manual sampling knobs the router sends upstream for this model
+    if (edit?.mode === "sampling" && cur && bindable) {
+      const sp = splitModel(cur.model, providers);
+      const prov = sp.provider;
+      if (!prov) return null;
+      const saved = prov.sampling?.[sp.id] ?? {};
+      const numOk = (s: string) => /^\d*\.?\d*$/.test(s) && (s === "" || Number.isFinite(Number(s)));
+
+      const samplingActions: FormAction[] = [
+        {
+          label: "✔ Save",
+          run: (v) => {
+            const t = (k: string) => (v[k] ?? "").trim();
+            if (!numOk(t("temperature"))) return "Temperature: a number (empty = not set)";
+            if (!numOk(t("top_p"))) return "Top P: a number (empty = not set)";
+            if (!numOk(t("top_k"))) return "Top K: a number (empty = not set)";
+            const tVal = t("temperature"), pVal = t("top_p"), kVal = t("top_k");
+            if (tVal !== "" && (Number(tVal) < 0 || Number(tVal) > 2)) return "Temperature: 0 to 2";
+            if (pVal !== "" && (Number(pVal) < 0 || Number(pVal) > 1)) return "Top P: 0 to 1";
+
+            const sampling = { ...(prov.sampling ?? {}) };
+            const row: ModelSampling = {};
+            if (tVal) row.temperature = String(Number(tVal));
+            if (pVal) row.topP = String(Number(pVal));
+            if (kVal) row.topK = String(Number(kVal));
+            if (Object.keys(row).length) sampling[sp.id] = row;
+            else delete sampling[sp.id];
+
+            const ok = setRouter({
+              ...router,
+              providers: providers.map((p) =>
+                p.id === prov.id ? { ...p, sampling: Object.keys(sampling).length ? sampling : undefined } : p,
+              ),
+            });
+            if (!ok) return "Could not write router.json";
+            notify(true, `Model settings saved for ${prov.name} · ${sp.id}`);
+            setEdit({ index: idx }); // back to the row editor
+          },
+        },
+        { label: "← Back", run: () => setEdit({ index: idx }) },
+      ];
+
+      return (
+        <Form
+          key={`sampling-${idx}`}
+          title={`Model Settings: ${cur.label || sp.id}`}
+          topNote="Not every provider supports these options - some ignore them, some reject the request. The router forwards them as-is (they win over what Claude Code sends)."
+          fields={[
+            { key: "temperature", label: "Temperature (0 to 2)" },
+            { key: "top_p", label: "Top P (0 to 1)" },
+            { key: "top_k", label: "Top K" },
+          ]}
+          initial={{
+            temperature: saved.temperature ?? "",
+            top_p: saved.topP ?? "",
+            top_k: saved.topK ?? "",
+          }}
+          actions={samplingActions}
+          onBack={() => setEdit({ index: idx })}
+        />
+      );
+    }
+
     const actions: FormAction[] = [
       {
         label: "✔ Save",
@@ -84,21 +154,26 @@ export function PickerScreen({
           const ctxStr = (v.context ?? "").trim();
           if (!/^\d*$/.test(ctxStr)) return "Context window: digits only";
 
+          // the contexts edit first: the row's text must show what is being saved now, not
+          // what this model was known for before (a stale probe / the previous value)
+          const saved = prov
+            ? providers.map((p) => {
+                if (p.id !== prov.id) return p;
+                const contexts = { ...p.contexts };
+                if (ctxStr) contexts[bare(v, prov)] = ctxStr;
+                else delete contexts[bare(v, prov)];
+                return { ...p, contexts };
+              })
+            : providers;
+
           const entry: PickerEntry = {
             model: prov ? `${prov.id},${bare(v, prov)}${router.suffix1m ? "[1m]" : ""}` : id,
           };
           if (v.label?.trim()) entry.label = v.label.trim();
-          const ctxVal = prov ? Number(prov.contexts[bare(v, prov)]) : 0;
-          entry.description = prov ? `${prov.name}${ctxVal > 0 ? ` · ${fmtTokens(ctxVal)}` : ""}` : currentName;
+          entry.description = describeRow(entry.model, saved, currentName);
 
           if (prov) {
-            const contexts = { ...prov.contexts };
-            if (ctxStr) contexts[bare(v, prov)] = ctxStr;
-            else delete contexts[bare(v, prov)];
-            const ok = setRouter({
-              ...router,
-              providers: providers.map((p) => (p.id === prov.id ? { ...p, contexts } : p)),
-            });
+            const ok = setRouter({ ...router, providers: saved });
             if (!ok) return "Could not write router.json";
           }
 
@@ -122,6 +197,15 @@ export function PickerScreen({
                 set("context", String(n));
               },
             } satisfies FormAction,
+          ]
+        : []),
+      ...(idx !== null && bindable
+        ? [
+            {
+              // manual Temperature / Top P / Top K for this model (router.json)
+              label: "⚗ Model Settings",
+              run: () => setEdit({ index: idx, mode: "sampling" }),
+            },
           ]
         : []),
       ...(idx !== null
@@ -152,8 +236,8 @@ export function PickerScreen({
     const fields: FieldDef[] = [
       { key: "model", label: "Model ID / alias" },
       { key: "label", label: "Name in the list (label)" },
-      { key: "provider", label: "Provider", options: provNames },
       ...(bindable ? [{ key: "context", label: "Context window (tokens, empty = auto)" }] : []),
+      { key: "provider", label: "Provider", options: provNames },
     ];
 
     return (
@@ -209,7 +293,7 @@ export function PickerScreen({
   const rowValue = (o: PickerEntry) => {
     const s = splitModel(o.model, providers);
     const name = s.provider?.name ?? o.description ?? "";
-    const ctx = s.provider ? Number(s.provider.contexts[s.id]) : 0;
+    const ctx = s.provider ? knownContext(s.provider, s.id) : 0;
     return [name, ctx > 0 ? fmtTokens(ctx) : ""].filter(Boolean).join(" · ") || undefined;
   };
 

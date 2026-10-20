@@ -127,8 +127,19 @@ export function buildUpstream(body: AnyObj, p: RouterProvider, model: string): A
 
   const reasoningOnly = isOpenAI(p) && /^(o\d|gpt-5)/i.test(model); // reject custom sampling
   if (!reasoningOnly) {
-    if (typeof body.temperature === "number") req.temperature = body.temperature;
-    if (typeof body.top_p === "number") req.top_p = body.top_p;
+    // manual per-model knobs (Model Settings) win over what Claude Code sent
+    const s = p.sampling?.[model];
+    const num = (manual: string | undefined, fromBody: unknown) => {
+      const m = manual === undefined || manual === "" ? NaN : Number(manual);
+      if (Number.isFinite(m)) return m;
+      return typeof fromBody === "number" ? fromBody : undefined;
+    };
+    const temperature = num(s?.temperature, body.temperature);
+    const topP = num(s?.topP, body.top_p);
+    if (temperature !== undefined) req.temperature = temperature;
+    if (topP !== undefined) req.top_p = topP;
+    const topK = s?.topK === undefined || s.topK === "" ? NaN : Number(s.topK);
+    if (Number.isFinite(topK)) req.top_k = topK; // not in the OpenAI spec: providers that know it use it, the rest ignore it
   }
   if (Array.isArray(body.stop_sequences) && body.stop_sequences.length)
     req.stop = body.stop_sequences.slice(0, 4);

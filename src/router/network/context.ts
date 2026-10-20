@@ -2,6 +2,7 @@
 .  Please preserve the attribution   .
 .      github.com/anissimov12       */
 
+import { loadRouter, saveRouter } from "../system/config";
 import type { RouterConfig, RouterProvider } from "../system/types";
 
 /** the window Claude Code assumes for every model name it does not know */
@@ -127,10 +128,15 @@ export function manualContext(p: RouterProvider, model: string): number {
   return vals.length === 1 ? vals[0]! : 0;
 }
 
-/** manual value, else what the provider reported (cached), without any network */
+/** manual value, else what the provider reported (cached or persisted), without any network */
 export function knownContext(p: RouterProvider, model: string): number {
   const manual = manualContext(p, model);
   if (manual > 0) return manual;
+  const probed = Number(p.probed?.[model]);
+  if (probed > 0) return probed;
+  const want = ctxKey(model);
+  for (const [k, v] of Object.entries(p.probed ?? {}))
+    if (ctxKey(k) === want && Number(v) > 0) return Number(v);
   return ctxCache.get(`${p.id},${model}`)?.n ?? 0;
 }
 
@@ -142,7 +148,34 @@ export async function contextFor(p: RouterProvider, model: string): Promise<numb
   if (hit && Date.now() - hit.at < (hit.n ? 3_600_000 : 300_000)) return hit.n;
   const n = await fetchContextWindow(p, model);
   ctxCache.set(key, { n, at: Date.now() });
+  if (n) rememberProbe(p, model, n);
   return n;
+}
+
+/**
+ * Persists a freshly probed window into provider.probed (router.json), so the TUI and
+ * /v1/models can show "{provider} · {context}" even when the user never typed a manual value.
+ * A manual contexts row always wins (manualContext), so this only fills in probes.
+ */
+export function rememberProbe(p: RouterProvider, model: string, n: number) {
+  if (!n || n < 1024) return;
+  if (manualContext(p, model) > 0) return; // manual wins: no reason to store the probe
+  if (p.probed?.[model] === String(n)) return; // already stored
+  try {
+    const cfg = saveProbed(p.id, model, n);
+    if (cfg) p.probed = cfg.providers.find((x) => x.id === p.id)?.probed ?? p.probed;
+  } catch {}
+}
+
+// re-reads router.json, stores the probe on the provider and saves it back (atomic)
+function saveProbed(id: string, model: string, n: number): RouterConfig | null {
+  const cfg = loadRouter();
+  const p = cfg.providers.find((x) => x.id === id);
+  if (!p) return null;
+  if (manualContext(p, model) > 0 || p.probed?.[model] === String(n)) return cfg;
+  p.probed = { ...(p.probed ?? {}), [model]: String(n) };
+  saveRouter(cfg);
+  return cfg;
 }
 
 /**

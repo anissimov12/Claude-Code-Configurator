@@ -6,12 +6,15 @@
 
 import { useEffect, useState, type ReactNode } from "react";
 import { Box, Spacer, Text, useInput } from "ink";
+import { Shine } from "./badge";
 import { clampIndex, stickyCursor, useTerminal } from "./terminal";
 
 export interface MenuItem {
   label: string;
   /** checkbox to the left of the label: [x] / [ ]; omitted when undefined */
   flag?: boolean;
+  /** animated tag after the label, e.g. "(NEW)" / "(BETA)" */
+  badge?: string;
   value?: ReactNode;
   onSelect: () => void;
   onLeft?: () => void;
@@ -111,7 +114,9 @@ export function Menu({
               <Text bold={sel} color={muted} wrap="truncate-end">
                 {it.flag !== undefined ? `${it.flag ? "[x]" : "[ ]"} ` : ""}
                 {it.label}
+                {it.badge ? ` ` : ""}
               </Text>
+              {it.badge ? <Shine text={it.badge} /> : null}
             </Box>
             {it.value !== undefined && (
               <Text color={muted} wrap="truncate-end">

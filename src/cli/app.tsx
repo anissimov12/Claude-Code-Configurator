@@ -5,9 +5,18 @@
 .      github.com/anissimov12       */
 
 /* src/cli/app.tsx (main TUI (React/Ink base), point)*/
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Box, Text, useApp } from "ink";
-import { APP_VERSION, CONFIG_PATH, saveConfig, withEnv, withLoginHelper, type Json, type Env } from "../config";
+import {
+  APP_VERSION,
+  CONFIG_PATH,
+  saveConfig,
+  withEnv,
+  withLoginHelper,
+  withPermissions,
+  type Json,
+  type Env,
+} from "../config";
 import { loadRouter, saveRouter, type RouterConfig } from "../router";
 import {
   ALIASES,
@@ -18,12 +27,22 @@ import {
   type FormValues,
   type Provider,
 } from "./data/providers";
-import { fmtTokens, readPicker, splitModel, strip1m, writePicker, type PickerEntry } from "./data/picker";
+import {
+  describeRow,
+  readPicker,
+  splitModel,
+  strip1m,
+  syncDescriptions,
+  writePicker,
+  type PickerEntry,
+} from "./data/picker";
 import { activeOf } from "./data/router";
+import { autoModeDisabled, cycleMode, modeLabel, readDefaultMode } from "./data/settings";
 import { Hint, Menu, NAV_HINT } from "./ui/menu";
 import { chromeFor, ChromeContext, textRows, useTerminal } from "./ui/terminal";
 import { ProviderForm } from "./screens/provider";
 import { PickerScreen } from "./screens/picker";
+import { ChangelogScreen } from "./screens/changelog";
 import { Settings } from "./screens/settings";
 import { RouterScreen } from "./screens/router";
 import { ToolsScreen } from "./screens/tools";
@@ -39,6 +58,7 @@ type Screen =
   | { name: "picker" }
   | { name: "settings" }
   | { name: "tools" }
+  | { name: "changelog" }
   | { name: "view" };
 
 export function App({ initial, routerInitial }: { initial: Json; routerInitial?: RouterConfig }) {
@@ -85,6 +105,17 @@ export function App({ initial, routerInitial }: { initial: Json; routerInitial?:
     }
   };
 
+  // settings.json's modelPicker follows the router: on start, and after any router change -
+  // bound rows always carry "{provider} · {context}" as the router currently knows it
+  useEffect(() => {
+    if (!router.providers.length) return;
+    const synced = syncDescriptions(cfg, router.providers, current.name);
+    if (synced) {
+      saveConfig(synced);
+      setCfg(synced);
+    }
+  }, [router.providers]);
+
   const applyEnv = (changes: Record<string, string | null>, msg: string) =>
     commit(
       withEnv(cfg, (e) => {
@@ -116,12 +147,10 @@ export function App({ initial, routerInitial }: { initial: Json; routerInitial?:
     for (const c of cands) {
       if (c.model && !seen.has(c.model)) {
         seen.add(c.model);
-        const s = splitModel(c.model, router.providers);
-        const ctx = s.provider ? Number(s.provider.contexts[s.id]) : 0;
         out.push({
           model: router.enabled && router.suffix1m ? `${c.model}[1m]` : c.model,
           label: `${c.name} · ${c.from}`,
-          description: `${c.from}${ctx > 0 ? ` · ${fmtTokens(ctx)}` : ""}`,
+          description: describeRow(c.model, router.providers, c.from),
         });
       }
     }
@@ -151,6 +180,21 @@ export function App({ initial, routerInitial }: { initial: Json; routerInitial?:
       withLoginHelper(cfg, on),
       on ? "'Not logged in' notice hidden - restart Claude Code" : "Login helper removed - restart Claude Code",
     );
+  };
+
+  // permissions.defaultMode / permissions.disableAutoMode (settings.json top-level, not env)
+  const mode = readDefaultMode(cfg);
+  const cycleDefaultMode = (step: number) => {
+    const next = cycleMode(mode, step);
+    const stored = next === "manual" ? "default" : next; // Claude Code stores manual as "default"
+    if (commit(withPermissions(cfg, (p) => void (p.defaultMode = stored)), `Default permission mode: ${modeLabel(next)}`))
+      go({ name: "settings" });
+  };
+
+  const toggleAutoMode = () => {
+    const off = autoModeDisabled(cfg);
+    if (commit(withPermissions(cfg, (p) => void (off ? delete p.disableAutoMode : (p.disableAutoMode = "disable"))), `Auto mode: ${off ? "allowed" : "disabled"}`))
+      go({ name: "settings" });
   };
 
   const setMaxContext = (text: string) => {
@@ -187,7 +231,8 @@ export function App({ initial, routerInitial }: { initial: Json; routerInitial?:
             { label: "⇉ Connection", value: router.enabled ? "via Router" : current.name, onSelect: () => go({ name: "providers" }) },
             { label: "≅ Models (/models)", value: `${picker.options.length} items`, onSelect: () => go({ name: "picker" }) },
             { label: "⚙ Settings (for claude)", onSelect: () => go({ name: "settings" }) },
-            { label: "❥ Show current config", onSelect: () => go({ name: "view" }) },
+            { label: "≡ Changelog", onSelect: () => go({ name: "changelog" }) },
+            { label: "Show current config", onSelect: () => go({ name: "view" }) },
           ]}
         />
         {mainChrome.showHint ? <Hint>{mainHint}</Hint> : null}
@@ -275,12 +320,18 @@ export function App({ initial, routerInitial }: { initial: Json; routerInitial?:
         env={env}
         apply={applyEnv}
         router={router}
+        mode={mode}
+        autoModeOff={autoModeDisabled(cfg)}
+        onMode={cycleDefaultMode}
+        onAutoMode={toggleAutoMode}
         onMaxContext={setMaxContext}
         onHideLogin={toggleHideLogin}
         onSuffix1m={toggleSuffix1m}
         onBack={home}
       />
     );
+  } else if (screen.name === "changelog") {
+    body = <ChangelogScreen onBack={home} />;
   } else if (screen.name === "tools") {
     body = (
       <ToolsScreen

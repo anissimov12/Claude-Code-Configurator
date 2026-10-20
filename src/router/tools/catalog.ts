@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSyn
 import { ROUTER_DIR, SYSTEM_LOG_FILE, TOOLS_FILE } from "../system/paths";
 import type { ImportResult } from "../system/types";
 import type { ToolCatalog, ToolEntry, ToolInfo } from "./types";
-import { isServerSearchTool, parseToolsFromLog } from "./parse";
+import { isMcpPluginTool, isServerSearchTool, parseToolsFromLog } from "./parse";
 import { KNOWN_TOOLS } from "./known";
 
 export function loadToolsCatalog(): ToolCatalog {
@@ -88,7 +88,7 @@ export function toolEntries(cat: ToolCatalog, disabled: string[]): ToolEntry[] {
       const c = cat[name];
       return {
         name,
-        group: k?.group ?? (name.startsWith("mcp__") ? "MCP" : "Other"),
+        group: k?.group ?? (isMcpPluginTool(name) ? (name.startsWith("plugin") ? "Plugin" : "MCP") : "Other"),
         hint: k?.hint ?? "",
         tokens: c ? Math.ceil((c.descChars + c.schemaChars) / 4) : 0,
       };

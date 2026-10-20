@@ -1,6 +1,6 @@
 {
   "name": "@myryafka/claude-config",
-  "version": "0.3.33",
+  "version": "0.3.34",
   "description": "Terminal configurator for Claude Code: provider presets, /model management, env settings, and a local Anthropic-to-OpenAI router with WebSearch hook and tools filter",
   "type": "module",
   "license": "PolyForm-Noncommercial-1.0.0",
@@ -15,6 +15,7 @@
   ],
   "scripts": {
     "start": "bun run src/core.tsx",
+    "dev": "node --import tsx src/core.tsx",
     "build": "bun build --compile src/core.tsx --outfile bin/ccfg"
   },
   "devDependencies": {
@@ -24,6 +25,7 @@
     "ink-text-input": "^6.0.0",
     "react": "^19.0.0",
     "react-devtools-core": "^8.0.0",
+    "tsx": "^4.23.15",
     "typescript": "^5.6.0"
   }
 }

@@ -25,6 +25,8 @@
 
 **Router autostart** - on Windows the router can start with the system (Registry `Run` + hidden launcher). Toggle it and check whether it's running, right from the TUI.
 
+**Permission modes** - pick Claude Code's `permissions.defaultMode` (manual, accept edits, plan, auto, bypass permissions) and turn its auto mode off (`disableAutoMode`), right from Settings.
+
 **Environment settings** - edit `ANTHROPIC_*` and other environment values in `settings.json` directly. Every save keeps a `.bak` copy, so a bad change is easy to undo.
 
 ---

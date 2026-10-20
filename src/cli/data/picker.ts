@@ -5,7 +5,7 @@
 /* src/cli/data/picker.ts (the /model list: modelPicker options in settings.json) */
 
 import type { Json } from "../../config";
-import type { RouterProvider } from "../../router";
+import { knownContext, type RouterConfig, type RouterProvider } from "../../router";
 
 // modelPicker: { options: [{ model, label?, description? }], replaceBuiltInOptions? }
 export interface PickerEntry {
@@ -45,6 +45,31 @@ export function splitModel(
 
 export const provLabel = (p: RouterProvider, all: RouterProvider[]) =>
   all.filter((x) => x.name === p.name).length > 1 ? `${p.name} (${p.id})` : p.name;
+
+export const describeRow = (model: string, providers: RouterProvider[], fallback: string) => {
+  const s = splitModel(model, providers);
+  if (!s.provider) return fallback;
+  const ctx = knownContext(s.provider, s.id);
+  return `${s.provider.name}${ctx > 0 ? ` · ${fmtTokens(ctx)}` : ""}`;
+};
+
+export function syncDescriptions(
+  cfg: Json,
+  providers: RouterProvider[],
+  fallback: string,
+): Json | null {
+  const { options, replace } = readPicker(cfg);
+  if (!options.length) return null;
+  let changed = false;
+  const next = options.map((o) => {
+    if (!splitModel(o.model, providers).provider) return o;
+    const d = describeRow(o.model, providers, fallback);
+    if (o.description === d) return o;
+    changed = true;
+    return { ...o, description: d };
+  });
+  return changed ? writePicker(cfg, next, replace) : null;
+}
 
 export const fmtTokens = (n: number) =>
   n >= 1e6 ? `${+(n / 1e6).toFixed(2)}M` : n >= 1000 ? `${Math.round(n / 1000)}k` : String(n);

@@ -383,6 +383,7 @@ export function RouterScreen({
         maxTokens: t("maxTokens"),
         models,
         contexts: ex?.contexts ?? {},
+        sampling: ex?.sampling,
       };
       const providers = ex
         ? router.providers.map((x) => (x.id === ex.id ? p : x))
@@ -592,7 +593,8 @@ export function RouterScreen({
         onRight: toggleScale,
       },
       {
-        label: "Claude Tools Enable (BETA)",
+        label: "Claude Tools Enable",
+        badge: "(BETA)",
         value: router.disabledTools.length ? (
           <Text>{router.disabledTools.length} off</Text>
         ) : (

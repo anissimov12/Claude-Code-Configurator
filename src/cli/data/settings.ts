@@ -2,9 +2,9 @@
 .  Please preserve the attribution   .
 .      github.com/anissimov12       */
 
-/* src/cli/data/settings.ts (the plain settings.json env flags shown in Settings) */
+/* src/cli/data/settings.ts (the plain settings.json env flags and permissions shown in Settings) */
 
-import type { Env } from "../../config";
+import type { Env, Json } from "../../config";
 
 /* MARK: othr settings
 */
@@ -24,3 +24,25 @@ export const NUM_SETTINGS = [
 ];
 
 export const isOn = (env: Env, k: string) => env[k] === "1" || env[k] === "true";
+
+/* MARK: permissions (settings.json top-level "permissions", not env)
+*/
+export const DEFAULT_MODES = ["manual", "acceptEdits", "plan", "auto", "bypassPermissions"] as const;
+export type DefaultMode = (typeof DEFAULT_MODES)[number];
+
+export const modeLabel = (m: DefaultMode) =>
+  m === "acceptEdits" ? "accept edits" : m === "bypassPermissions" ? "bypass permissions" : m;
+
+export function readDefaultMode(cfg: Json): DefaultMode | null {
+  const v = cfg.permissions?.defaultMode;
+  if (v === "default") return "manual"; // stored by Claude Code itself - same mode, other spelling
+  return DEFAULT_MODES.includes(v as DefaultMode) ? (v as DefaultMode) : null;
+}
+
+export const cycleMode = (cur: DefaultMode | null, step: number): DefaultMode => {
+  const n = DEFAULT_MODES.length;
+  const i = cur === null ? 0 : DEFAULT_MODES.indexOf(cur); // unset = Claude's default = manual
+  return DEFAULT_MODES[(((i + step) % n) + n) % n];
+};
+
+export const autoModeDisabled = (cfg: Json) => cfg.permissions?.disableAutoMode === "disable";
