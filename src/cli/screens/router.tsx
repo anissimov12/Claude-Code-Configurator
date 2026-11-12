@@ -32,9 +32,12 @@ import {
 import { readPicker, writePicker } from "../data/picker";
 import { routerEnvOff, routerEnvOn, activeOf } from "../data/router";
 import { ALIASES } from "../data/providers";
+import { spSummary } from "../data/sp";
 import { Form, type FieldDef } from "../ui/form";
 import { EDIT_HINT, Hint, Menu, NAV_HINT, type MenuItem } from "../ui/menu";
 import { chromeFor, useChrome, useTerminal } from "../ui/terminal";
+import { DesktopScreen } from "./desktop";
+import { SystemPromptScreen } from "./sp";
 import { ToolsScreen } from "./tools";
 
 interface Preset {
@@ -64,7 +67,9 @@ type RSub =
   | { n: "presets" }
   | { n: "form"; id: string | null; preset?: Preset }
   | { n: "log" }
+  | { n: "sp" }
   | { n: "tools" }
+  | { n: "desktop" }
   | { n: "search" }
   | { n: "sprovs" }
   | { n: "spresets" }
@@ -179,12 +184,19 @@ export function RouterScreen({
       const on: RouterConfig = { ...router, enabled: true };
       const env = routerEnvOn(cfg, on);
       on.backup = env.backup;
+      // env.backupHelper is the settings.json helper token, or the one captured earlier - never empty-overwrite
+      on.backupHelper = env.backupHelper || undefined;
       if (!setRouter(on)) return; // router.json must exist before the process reads it
       if (!commit(env.cfg, "")) {
         setRouter(router); // roll back: settings.json was not touched
         return;
       }
-      installAutostart();
+      /* Router on no longer installs the startup entry by itself - the Autostart row decides it.
+       * "was installed before" = the user turned the row on, or the registry entry already
+       * exists (a choice made through an older build): it stays, re-written for this build's
+       * command; an absent entry stays absent, the router still comes up as a hidden process */
+      const decided = router.autostart ?? autostartInstalled();
+      if (decided) installAutostart();
       const ok = await startRouter(on);
       setAuto(autostartInstalled());
       notify(ok, ok ? "Router on" : "Router did not start: see the log");
@@ -194,7 +206,10 @@ export function RouterScreen({
     run(async () => {
       notify(true, "Stopping router…");
       if (!commit(routerEnvOff(cfg, router), "")) return; // settings first: never leave Claude Code on a dead port
-      setRouter({ ...router, enabled: false, backup: undefined });
+      /* remember the Autostart choice (an existing entry counts as "he wanted it"), then drop
+       * the entry - turning the router back on brings it back for the one who kept it on */
+      const decided = router.autostart ?? autostartInstalled();
+      setRouter({ ...router, enabled: false, backup: undefined, backupHelper: undefined, autostart: decided });
       await stopRouter(router);
       removeAutostart();
       setAuto(false);
@@ -216,8 +231,11 @@ export function RouterScreen({
       }
       await stopRouter(router);
       const env = routerEnvOn(cfg, next);
+      next.backupHelper = env.backupHelper || next.backupHelper; // settings.json keeps its single key path
       if (!setRouter(next) || !commit(env.cfg, "")) return;
+      if (next.autostart ?? autostartInstalled()) installAutostart(); // the launcher must carry the new port
       const ok = await startRouter(next);
+      setAuto(autostartInstalled());
       notify(ok, ok ? `Port: ${port} - restart Claude Code` : "Router did not start: see the log");
     });
 
@@ -226,8 +244,10 @@ export function RouterScreen({
       if (auto) {
         removeAutostart();
         setAuto(false);
+        setRouter({ ...router, autostart: false }); // his decision, stored so Router on respects it
         notify(true, "Autostart: off - removed from Windows startup");
       } else {
+        setRouter({ ...router, autostart: true }); // his decision, Router on/off will respect it
         const ok = installAutostart();
         setAuto(autostartInstalled());
         notify(ok, ok ? "Autostart: on - router starts hidden with Windows" : "Autostart: could not write the startup entry");
@@ -440,9 +460,23 @@ export function RouterScreen({
   }
 
   if (sub.n === "log") return <LogScreen onBack={() => setSub({ n: "home" })} />;
+  if (sub.n === "sp") {
+    // the screen re-reads router.json itself: the router process writes the recorded prompt there
+    return <SystemPromptScreen setRouter={setRouter} notify={notify} onBack={() => setSub({ n: "home" })} />;
+  }
   if (sub.n === "tools") {
     return (
       <ToolsScreen
+        router={router}
+        setRouter={setRouter}
+        notify={notify}
+        onBack={() => setSub({ n: "home" })}
+      />
+    );
+  }
+  if (sub.n === "desktop") {
+    return (
+      <DesktopScreen
         router={router}
         setRouter={setRouter}
         notify={notify}
@@ -593,6 +627,11 @@ export function RouterScreen({
         onRight: toggleScale,
       },
       {
+        label: "System Prompt",
+        value: <Text dimColor>{spSummary(router)}</Text>,
+        onSelect: () => setSub({ n: "sp" }),
+      },
+      {
         label: "Claude Tools Enable",
         badge: "(BETA)",
         value: router.disabledTools.length ? (
@@ -601,6 +640,16 @@ export function RouterScreen({
           <Text dimColor>all on</Text>
         ),
         onSelect: goTools,
+      },
+      {
+        label: "Claude Desktop Router",
+        badge: "(BETA)",
+        value: router.desktop.enabled ? (
+          <Text>Enable · {router.desktop.aliases.length} models</Text>
+        ) : (
+          <Text dimColor>Disable</Text>
+        ),
+        onSelect: () => setSub({ n: "desktop" }),
       },
       {
         label: "WebSearch Hook",

@@ -13,10 +13,12 @@ import { recordTools } from "../tools/catalog";
 import { applyToolFilter } from "../tools/filter";
 import { getLastProvider, modelNames, resolveModel, setLastProvider } from "../network/models";
 import { capWindow, contextFor, knownContext, manualContext, nativeFor, scaleFor, scaleTok } from "../network/context";
-import { buildUpstream } from "../convert/request";
+import { desktopError, desktopTarget } from "../network/desktop";
+import { buildUpstream, systemText } from "../convert/request";
 import { convertResponse } from "../convert/response";
 import { streamResponse, synthesizeStream } from "../convert/stream";
 import { handleWebSearch, isWebSearchRequest } from "../websearch";
+import { applySystemPrompt, recordSystemPrompt } from "../systemprompt";
 
 export const errType = (s: number) =>
   s === 400 ? "invalid_request_error"
@@ -49,6 +51,25 @@ export function upstreamEndpoint(p: RouterProvider): string {
   return /\/chat\/completions$/i.test(base) ? base : `${base}/chat/completions`;
 }
 
+/**
+ * Where a request goes. A fake "claude-<hash>" ID of the Claude Desktop Router wins over the
+ * normal addressing: it stands for one exact provider/model pair. Such a request does not change
+ * the active provider - the Desktop client and Claude Code are two clients, and the model the
+ * Desktop user picked must not move the provider of Claude Code's alias calls.
+ */
+export function resolveTarget(
+  cfg: RouterConfig,
+  incoming: string,
+  prefer = "",
+): { provider: RouterProvider; model: string; explicit: boolean } | { error: string } | null {
+  const dt = desktopTarget(cfg, incoming);
+  if (dt) {
+    if (!dt.ok) return { error: desktopError(dt) };
+    return { provider: dt.provider, model: dt.model, explicit: false };
+  }
+  return resolveModel(cfg, incoming, prefer);
+}
+
 export async function handleMessages(req: Request, cfg: RouterConfig): Promise<Response> {
   let body: AnyObj;
   try {
@@ -67,7 +88,8 @@ export async function handleMessages(req: Request, cfg: RouterConfig): Promise<R
     return handleWebSearch(body, incoming, cfg.webSearch, ac.signal, log);
   }
 
-  const target = resolveModel(cfg, incoming, getLastProvider());
+  const target = resolveTarget(cfg, incoming, getLastProvider());
+  if (target && "error" in target) return errorResponse(400, target.error);
   if (!target) return errorResponse(400, "Router has no providers - add one in claude-config");
   const { provider, model } = target;
   if (!provider.baseUrl) return errorResponse(400, `Provider "${provider.name}" has no Base URL`);
@@ -78,7 +100,7 @@ export async function handleMessages(req: Request, cfg: RouterConfig): Promise<R
 
   const rawWindow = cfg.scaleUsage ? await contextFor(provider, model) : 0;
   const window = cfg.scaleUsage ? capWindow(rawWindow, cfg) : 0;
-  const k = scaleFor(window, nativeFor(incoming, req));
+  const k = scaleFor(window, nativeFor(incoming, req, cfg));
   const ctxSrc =
     cfg.maxContext > 0 && window === cfg.maxContext && rawWindow !== window
       ? `capped by maxContext=${cfg.maxContext}, model=${rawWindow || "unknown"}`
@@ -86,10 +108,24 @@ export async function handleMessages(req: Request, cfg: RouterConfig): Promise<R
         ? "manual"
         : "provider";
 
-  const tag = `${incoming || "(none)"} -> ${provider.id},${model}${window ? ` [ctx ${window} ${ctxSrc}]` : ""}`;
-  if (cfg.logSystemPrompts) logSystemPrompt(body, "MESSAGES", tag); // always the full, unfiltered request
-  recordTools(parseTools(body.tools));
-  const toolFilter = applyToolFilter(body, cfg.disabledTools, cfg.ignoreMcp);
+  /* the System Prompt hook: what Claude Code sent is recorded for the editor, then our prompt
+   * replaces it (the record happens even when the hook is on - the original is what the editor
+   * should be able to start from, and the replacement is what the log and the provider see) */
+  const sp = cfg.systemPrompt;
+  recordSystemPrompt(cfg, systemText(body.system));
+  const spTag = ` | system=${sp.enabled ? `${sp.useLean ? "lean" : "custom"}` : "claude_code"}`;
+  const sent = applySystemPrompt(body, sp);
+  if (sent.replaced) {
+    const origChars = systemText(body.system).length;
+    log(
+      `${incoming || "(none)"} SYSTEMPROMPT${spTag} | replaced=${origChars} chars -> sent=${sent.sentChars} chars | est_tokens=${Math.ceil(sent.sentChars / 4)}`,
+    );
+  }
+
+  const tag = `${incoming || "(none)"} -> ${provider.id},${model}${window ? ` [ctx ${window} ${ctxSrc}]` : ""}${spTag}`;
+  if (cfg.logSystemPrompts) logSystemPrompt(sent.body, "MESSAGES", tag); // always the full, unfiltered request
+  recordTools(parseTools(sent.body.tools));
+  const toolFilter = applyToolFilter(sent.body, cfg.disabledTools, cfg.ignoreMcp);
   body = toolFilter.body;
   const t0 = Date.now();
   const ac = new AbortController();
@@ -178,6 +214,12 @@ export async function handleRequest(
     const ids = new Map<string, number>();
     for (const p of cfg.providers)
       for (const m of modelNames(p)) ids.set(`${p.id},${m}`, capWindow(knownContext(p, m), cfg));
+    // the fake IDs of the Claude Desktop Router: Claude Code Desktop only knows "claude-..." names
+    if (cfg.desktop.enabled)
+      for (const a of cfg.desktop.aliases) {
+        const p = cfg.providers.find((x) => x.id === a.provider);
+        if (p) ids.set(a.id, capWindow(knownContext(p, a.model), cfg));
+      }
     const data = [...ids].map(([id, n]) => ({
       type: "model",
       id,
@@ -196,12 +238,15 @@ export async function handleRequest(
   if (req.method === "POST" && path === "/v1/messages/count_tokens") {
     const body = await req.json().catch(() => ({}));
     let k = 1;
-    const t = cfg.scaleUsage ? resolveModel(cfg, str(body.model), getLastProvider()) : null;
-    if (t) k = scaleFor(capWindow(await contextFor(t.provider, t.model), cfg), nativeFor(str(body.model), req));
-    if (cfg.logSystemPrompts) logSystemPrompt(body, "COUNT_TOKENS", str(body.model) || "(none)");
-    const estimate = estimateTokens(applyToolFilter(body, cfg.disabledTools, cfg.ignoreMcp).body);
+    const t = cfg.scaleUsage ? resolveTarget(cfg, str(body.model), getLastProvider()) : null;
+    if (t && "provider" in t)
+      k = scaleFor(capWindow(await contextFor(t.provider, t.model), cfg), nativeFor(str(body.model), req, cfg));
+    // estimate against the prompt the hook would actually send, so the number matches the next request
+    const sent = applySystemPrompt(body, cfg.systemPrompt);
+    if (cfg.logSystemPrompts) logSystemPrompt(sent.body, "COUNT_TOKENS", str(body.model) || "(none)");
+    const estimate = estimateTokens(applyToolFilter(sent.body, cfg.disabledTools, cfg.ignoreMcp).body);
     const reported = scaleTok(estimate, k);
-    const window = t ? capWindow(await contextFor(t.provider, t.model), cfg) : 0;
+    const window = t && "provider" in t ? capWindow(await contextFor(t.provider, t.model), cfg) : 0;
     const realPct = window > 0 ? `${(estimate / window * 100).toFixed(2)}%` : "n/a";
     log(`${str(body.model) || "(none)"} COUNT_TOKENS | claude_code_input_estimate=${reported} | provider_input_estimate=${estimate} | provider_context_window=${window || "unknown"} | estimated_provider_context_used=${realPct} | source=router_estimate_not_provider_tokenizer`);
     return Response.json({ input_tokens: reported });

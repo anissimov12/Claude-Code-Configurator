@@ -14,11 +14,25 @@ export const NATIVE_WINDOW_1M = 1_000_000;
  * The window Claude Code believes the requested model has. With [1m] it assumes 1M. The suffix
  * may arrive in the model name or be stripped client-side and replaced by the context-1m beta
  * header, so both are checked.
+ *
+ * ccfg can correct that assumption: CLAUDE_CODE_MAX_CONTEXT_TOKENS in settings.json (written by
+ * the TUI, remembered here as declaredWindow) is the window Claude Code assumes for an ID it does
+ * not recognize. An unknown ID carrying [1m] is sized as 1M and the variable is ignored, unless
+ * CLAUDE_CODE_DISABLE_1M_CONTEXT is set too (remembered as declared1mHold) - then the ID is sized
+ * like the same spelling without the suffix, i.e. the declared window again.
  */
-export const nativeFor = (incoming: string, req: Request) =>
-  /\[1m\]\s*$/i.test(incoming) || /context-1m/i.test(req.headers.get("anthropic-beta") ?? "")
-    ? NATIVE_WINDOW_1M
-    : NATIVE_WINDOW;
+export type NativeCfg = Pick<RouterConfig, "declaredWindow" | "declared1mHold">;
+
+export const is1mTagged = (incoming: string, req: Request) =>
+  /\[1m\]\s*$/i.test(incoming) || /context-1m/i.test(req.headers.get("anthropic-beta") ?? "");
+
+export function nativeFor(incoming: string, req: Request, cfg?: NativeCfg): number {
+  const declared = cfg?.declaredWindow ?? 0;
+  const tagged = is1mTagged(incoming, req);
+  if (declared >= 1024 && (!tagged || cfg?.declared1mHold)) return declared;
+  return tagged ? NATIVE_WINDOW_1M : NATIVE_WINDOW;
+}
+
 
 export const CTX_FIELDS = [
   "context_length",
@@ -49,9 +63,48 @@ export function pickNumber(o: any, depth = 0): number {
 
 export const isLocalUrl = (u: string) => /^https?:\/\/(localhost|127\.|\[::1\])/i.test(u);
 
+/** the /models endpoint of a provider (the base URL without /chat/completions) */
+export const modelsEndpoint = (p: RouterProvider) =>
+  p.baseUrl.trim().replace(/\/+$/, "").replace(/\/chat\/completions$/i, "");
+
+/** the items of a /models answer, whatever shape the provider uses */
+export function modelItems(list: any): any[] {
+  if (Array.isArray(list?.data)) return list.data;
+  if (Array.isArray(list?.models)) return list.models;
+  if (Array.isArray(list)) return list;
+  return [];
+}
+
+/** the model ID of one /models item */
+export const modelItemId = (m: any) =>
+  String(m?.id ?? m?.name ?? m?.model ?? "")
+    .replace(/^models\//, "")
+    .trim();
+
+/** every model the provider offers; empty when it does not answer /models */
+export async function fetchModelList(p: RouterProvider): Promise<string[]> {
+  const base = modelsEndpoint(p);
+  if (!base) return [];
+  const headers: Record<string, string> = {};
+  if (p.apiKey) headers.authorization = `Bearer ${p.apiKey}`;
+  try {
+    const r = await fetch(`${base}/models`, { headers, signal: AbortSignal.timeout(8000) });
+    if (!r.ok) return [];
+    const items = modelItems(await r.json());
+    const out: string[] = [];
+    for (const m of items) {
+      const id = modelItemId(m);
+      if (id && !out.includes(id)) out.push(id);
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
 /** Asks the provider for the model's context window. 0 = it does not say. */
 export async function fetchContextWindow(p: RouterProvider, model: string): Promise<number> {
-  const base = p.baseUrl.trim().replace(/\/+$/, "").replace(/\/chat\/completions$/i, "");
+  const base = modelsEndpoint(p);
   if (!base || !model) return 0;
   const headers: Record<string, string> = {};
   if (p.apiKey) headers.authorization = `Bearer ${p.apiKey}`;
@@ -67,13 +120,7 @@ export async function fetchContextWindow(p: RouterProvider, model: string): Prom
   };
 
   const list: any = await get(`${base}/models`);
-  const items: any[] = Array.isArray(list?.data)
-    ? list.data
-    : Array.isArray(list?.models)
-      ? list.models
-      : Array.isArray(list)
-        ? list
-        : [];
+  const items: any[] = modelItems(list);
   const hit = items.find((m) =>
     [m?.id, m?.name, m?.model].some((x) => x === model || x === `models/${model}`),
   );

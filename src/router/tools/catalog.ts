@@ -91,7 +91,14 @@ export function toolEntries(cat: ToolCatalog, disabled: string[]): ToolEntry[] {
         group: k?.group ?? (isMcpPluginTool(name) ? (name.startsWith("plugin") ? "Plugin" : "MCP") : "Other"),
         hint: k?.hint ?? "",
         tokens: c ? Math.ceil((c.descChars + c.schemaChars) / 4) : 0,
+        noDisable: k?.noDisable,
       };
     })
     .sort((a, b) => rank(a.name) - rank(b.name) || a.name.localeCompare(b.name));
+}
+
+/** split the list into the recommended-for-disabling part and the "Disabling is not recommended" part */
+export function toolSections(all: ToolEntry[]): { normal: ToolEntry[]; risky: ToolEntry[] } {
+  const risky = all.filter((e) => e.noDisable);
+  return { risky, normal: all.filter((e) => !e.noDisable) };
 }

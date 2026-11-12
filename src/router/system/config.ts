@@ -2,12 +2,21 @@
 .  Please preserve the attribution   .
 .      github.com/anissimov12       */
 
-import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { CFG_FILE, DEFAULT_PORT, ROUTER_DIR } from "./paths";
+import { log } from "./logging";
 import { rand, str } from "./util";
-import type { AnyObj, ModelSampling, RouterConfig, RouterProvider } from "./types";
+import type {
+  AnyObj,
+  DesktopAlias,
+  ModelSampling,
+  RouterConfig,
+  RouterProvider,
+  SystemPromptConfig,
+} from "./types";
 import { parseWebSearch } from "../websearch";
 import { isServerSearchTool } from "../tools/parse";
+import { makeDesktopId } from "../network/desktop";
 
 export const routerUrl = (c: Pick<RouterConfig, "port">) => `http://127.0.0.1:${c.port}`;
 
@@ -55,13 +64,80 @@ export function parseSampling(x: unknown): Record<string, ModelSampling> | undef
   return Object.keys(out).length ? out : undefined;
 }
 
-export function loadRouter(): RouterConfig {
-  let raw: AnyObj = {};
-  try {
-    if (existsSync(CFG_FILE)) raw = JSON.parse(readFileSync(CFG_FILE, "utf8").trim() || "{}");
-  } catch {
-    raw = {};
+/** the System Prompt hook rows; an old file without them = the hook off, nothing saved */
+export function parseSystemPrompt(x: unknown): SystemPromptConfig {
+  const raw = (x && typeof x === "object" ? x : {}) as AnyObj;
+  return {
+    enabled: raw.enabled === true,
+    useLean: raw.useLean === true,
+    custom: typeof raw.custom === "string" ? raw.custom : "",
+  };
+}
+
+/**
+ * The Claude Desktop Router rows. The fake ID is always the hash of the pair, so a row that was
+ * written by an older version (or by hand) is brought back into that shape instead of being
+ * dropped - the router resolves the ID it hands out.
+ */
+export function parseDesktop(x: unknown): { enabled: boolean; aliases: DesktopAlias[] } {
+  const raw = (x && typeof x === "object" ? x : {}) as AnyObj;
+  const aliases: DesktopAlias[] = [];
+  const seen = new Set<string>();
+  for (const row of Array.isArray(raw.aliases) ? raw.aliases : []) {
+    if (!row || typeof row !== "object") continue;
+    const provider = str((row as AnyObj).provider).trim();
+    const model = str((row as AnyObj).model).trim();
+    if (!provider || !model) continue;
+    const id = makeDesktopId(provider, model);
+    if (seen.has(id)) continue;
+    seen.add(id);
+    aliases.push({ id, provider, model });
   }
+  return { enabled: raw.enabled === true, aliases };
+}
+
+/* router.json is the working copy; saveRouter keeps the previous good state in router.json.bak.
+ * A damaged, half-written or briefly locked file (a bad hand-edit, an interrupted rename, an
+ * antivirus lock on Windows) must NOT read as "empty config": the router would answer "Router
+ * has no providers" and the very next save (a probe, the SP hook) would persist that emptiness
+ * over the real settings. So: read the file, fall back to the backup copy, start empty only if
+ * neither parses; a parsed but non-object payload ("null", a stray number) counts as damaged. */
+let damagedLogged = ""; // one log line per bad mtime, so the 2 s pollers do not spam the log
+function readRouterJson(): AnyObj {
+  const tryParse = (path: string): AnyObj | null => {
+    try {
+      const raw = readFileSync(path, "utf8").trim();
+      // "" = a truncated write (a real save always stores the whole object): that is damage,
+      // not an empty config - the backup below knows better. Non-object JSON ("null", 5) too.
+      if (!raw) return null;
+      const j = JSON.parse(raw);
+      return j && typeof j === "object" && !Array.isArray(j) ? j : null;
+    } catch {
+      return null;
+    }
+  };
+  const direct = tryParse(CFG_FILE);
+  if (direct) {
+    damagedLogged = ""; // healthy again: a new damage later gets its own log line
+    return direct;
+  }
+  const copy = tryParse(CFG_FILE + ".bak");
+  if (copy) {
+    let mark = "missing";
+    try {
+      mark = String(statSync(CFG_FILE).size); // only warn about a damaged file, not a fresh start
+    } catch {}
+    if (mark !== "missing" && mark !== damagedLogged) {
+      damagedLogged = mark;
+      log(`${CFG_FILE} is not valid JSON - using ${CFG_FILE}.bak instead`);
+    }
+    return copy;
+  }
+  return {};
+}
+
+export function loadRouter(): RouterConfig {
+  const raw = readRouterJson();
   const providers: RouterProvider[] = (Array.isArray(raw.providers) ? raw.providers : [])
     .filter((p: any) => p && typeof p.id === "string" && p.id)
     .map((p: any) => ({
@@ -92,14 +168,26 @@ export function loadRouter(): RouterConfig {
     active: providers.some((p) => p.id === raw.active) ? raw.active : (providers[0]?.id ?? ""),
     scaleUsage: raw.scaleUsage !== false,
     maxContext: Number(raw.maxContext) >= 1024 ? Math.floor(Number(raw.maxContext)) : 0,
+    declareWindow: raw.declareWindow !== false, // on unless the user turned it off
+    declaredWindow: Number(raw.declaredWindow) >= 1024 ? Math.floor(Number(raw.declaredWindow)) : 0,
+    declared1mHold: raw.declared1mHold === true,
     hideLogin: raw.hideLogin === true,
+    autostart: typeof raw.autostart === "boolean" ? raw.autostart : undefined,
     suffix1m: raw.suffix1m === true,
     logSystemPrompts: raw.logSystemPrompts === true, // on by default
     disabledTools: parseNames(raw.disabledTools).filter((n) => !isServerSearchTool(n)),
     ignoreMcp: raw.ignoreMcp === true,
     webSearch: parseWebSearch(raw.webSearch),
+    desktop: parseDesktop(raw.desktop),
+    systemPrompt: parseSystemPrompt(raw.systemPrompt),
+    lastSeenSystemPrompt:
+      typeof raw.lastSeenSystemPrompt === "string" && raw.lastSeenSystemPrompt
+        ? raw.lastSeenSystemPrompt
+        : undefined,
     providers,
     backup: raw.backup && typeof raw.backup === "object" ? raw.backup : undefined,
+    backupHelper:
+      typeof raw.backupHelper === "string" && raw.backupHelper ? raw.backupHelper : undefined,
   };
 }
 

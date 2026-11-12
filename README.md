@@ -17,6 +17,12 @@
 
 **Scale usage** - tells Claude Code how big the context window really is, so the usage bar actually makes sense. You can also set a hard cap (*Max context*) and use the (Beta) `[1m]` suffix for `/model` entries.
 
+**Context window declaration** - for a model ID Claude Code does not recognize it assumes 200k tokens and warns about it. ccfg writes the real window into `settings.json` (`CLAUDE_CODE_MAX_CONTEXT_TOKENS`), so the context meter and auto-compact match the model.
+
+**Claude Desktop Router (BETA)** - Claude Code Desktop only accepts `claude-...` model names, so ccfg hands out one fake model ID per provider model (the hash of the pair, so it stays the same) and the router resolves it back to the real provider and model.
+
+**System Prompt hook** - with it on, the router replaces the huge system prompt Claude Code sends (~25-30k tokens) with one of yours: the shortened Lean version built into ccfg, or your own text edited in a built-in nano-style editor (`Router -> System Prompt`). The provider is paid for the smaller prompt and Claude Code's context meter counts it too. "Edit System Prompt" opens with the built-in starting prompt and can start from the live prompt the router recorded.
+
 **WebSearch hook** - when Claude Code wants to search the web, the router answers that request through your favorite search provider (Tavily, Brave, Serper, Exa, or SearXNG), in the original Anthropic format.
 
 **Tools Disable** - hide specific Claude Code tools from the model entirely. It just never sees them, so it won't try to call them. The app keeps a catalog of every tool Claude Code has ever announced.
@@ -42,9 +48,21 @@
   <tbody>
     <tr><td><b>Claude Code CLI</b> (terminal)</td><td>✅ Ya</td></tr>
     <tr><td><b>Claude Code Extension</b> (VS Code, JetBrains)</td><td>✅ Ya</td></tr>
-    <tr><td><b>Claude Code Desktop</b></td><td>❌ Nah</td></tr>
+    <tr><td><b>Claude Code Desktop</b></td><td>🟨 (BETA)</td></tr>
   </tbody>
 </table>
+
+---
+
+## Install
+
+### Node Package Manager
+
+```bash
+npm install -g @myryafka/claude-config
+```
+
+---
 
 ## Usage
 
@@ -52,7 +70,7 @@
 
 ```bash
 ccfg
-ccfg --file <path to settings.json>   # work with a different settings file
+ccfg --file <path to settings.json>   # work with a different claude settings file
 ```
 
 ### Router
@@ -63,6 +81,14 @@ ccfg --router           # start the local proxy, no TUI
 
 The router binds to `127.0.0.1` only - it never listens on the network. Default port is `3456`. Once it's enabled, `ANTHROPIC_BASE_URL` in `settings.json` points at it automatically, and the auth token becomes the one stored in the router config.
 
+### Developer
+
+```bash
+npm start               # start with bun
+npm run build           # for bin\ccfg build
+npm run dev             # start with node.js
+```
+
 ---
 
 ## Files
@@ -70,7 +96,7 @@ The router binds to `127.0.0.1` only - it never listens on the network. Default 
 | File | What it is |
 | --- | --- |
 | `~/.claude/settings.json` | Claude Code settings - the app edits it and keeps a `.bak` copy |
-| `~/.claude-config/router.json` | Router config (port, token, providers), written with `0600` permissions |
+| `~/.claude-config/router.json` | Router config (port, token, providers, hooks, system prompt), written with `0600` permissions |
 | `~/.claude-config/router.log` | What the router has been doing |
 | `~/.claude-config/system-prompts.log` | Full system prompts of every request (only when enabled) |
 | `~/.claude-config/tools-catalog.json` | Catalog of the tools Claude Code has announced |
@@ -80,7 +106,7 @@ The router binds to `127.0.0.1` only - it never listens on the network. Default 
 
 ## [Compatibility](claude.req.version)
 
-Tested against Claude Code **v2.1.242 - v2.1.296**
+Tested against Claude Code **v2.1.242 - v2.1.318**
 
 > Remark: this project has stay in Beta, and for now it will remain closed; it might open soon.
 

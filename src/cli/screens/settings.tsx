@@ -101,7 +101,6 @@ export function Settings({
     },
     {
       label: "Disable auto mode",
-      badge: "(NEW)",
       flag: autoModeOff,
       onSelect: onAutoMode,
       onLeft: onAutoMode,
@@ -109,7 +108,6 @@ export function Settings({
     },
     {
       label: "Default permission mode",
-      badge: "(NEW)",
       value: mode ? (
         <Text>{modeLabel(mode)}</Text>
       ) : (

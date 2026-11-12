@@ -1,4 +1,6 @@
 node_modules/
 claude-config*
+CLAUDE*
 bin/
 TODO*
+Docs.md

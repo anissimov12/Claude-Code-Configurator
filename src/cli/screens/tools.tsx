@@ -13,12 +13,13 @@ import {
   loadToolsCatalog,
   SYSTEM_LOG_FILE,
   toolEntries,
+  toolSections,
   type RouterConfig,
   type ToolCatalog,
 } from "../../router";
 import { Shine } from "../ui/badge";
 import { Hint, Menu, type MenuItem } from "../ui/menu";
-import { chromeFor, useChrome, useTerminal } from "../ui/terminal";
+import { chromeFor, clampIndex, useChrome, useTerminal } from "../ui/terminal";
 
 const kTok = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));
 
@@ -35,11 +36,31 @@ export function ToolsScreen({
 }) {
   const [cat, setCat] = useState<ToolCatalog>(() => loadToolsCatalog());
   const { rows, columns } = useTerminal();
+  const [cursor, setCursor] = useState(0);
   const hint = "↑↓/jk select · ←/→/Enter toggle · Esc back · applies to the next request";
+  const allEntries = toolEntries(cat, router.disabledTools);
+  const off = new Set(router.disabledTools);
+  const isOff = (name: string) => off.has(name) || (router.ignoreMcp && isMcpPluginTool(name));
+  // Ignore MCP drops them wholesale: no point listing them row by row
+  const entries = router.ignoreMcp ? allEntries.filter((e) => !isMcpPluginTool(e.name)) : allEntries;
+  const { normal, risky } = toolSections(entries);
+  const enabled = entries.filter((e) => !isOff(e.name));
+  const sum = (list: typeof entries) => list.reduce((n, e) => n + e.tokens, 0);
+  const dropped = entries.length - enabled.length;
+  const hiddenMcp = allEntries.length - entries.length;
+  /* the section header used to be a row inside the scrolling list: scrolling revealed it only
+   * when the cursor reached it, and ← on it could leave the screen from the middle of the
+   * list. Now the list holds only the tools and the header is pinned above it whenever the
+   * cursor is on one of the risky rows - the warning is always visible there. The Back row
+   * sits AFTER the risky tools, so being on Back means being outside the section again. */
+  const CONTROLS = 4; // Enable all, Lean preset, Import, Ignore MCP
+  const riskyFrom = CONTROLS + normal.length;
+  const riskyTo = riskyFrom + risky.length; // exclusive: risky rows are [riskyFrom, riskyTo)
+  const headerPinned = risky.length > 0 && clampIndex(cursor, riskyTo + 1) >= riskyFrom && clampIndex(cursor, riskyTo + 1) < riskyTo;
   const { reserved, showHint } = chromeFor({
     rows,
     columns,
-    head: useChrome() + 3, // app frame, title, summary line
+    head: useChrome() + 3 + (headerPinned ? 1 : 0), // app frame, title, summary line (+ the pinned header)
     hint,
   });
 
@@ -49,24 +70,16 @@ export function ToolsScreen({
     return () => clearInterval(t);
   }, []);
 
-  const allEntries = toolEntries(cat, router.disabledTools);
-  const off = new Set(router.disabledTools);
-  const isOff = (name: string) => off.has(name) || (router.ignoreMcp && isMcpPluginTool(name));
-  // Ignore MCP drops them wholesale: no point listing them row by row
-  const entries = router.ignoreMcp ? allEntries.filter((e) => !isMcpPluginTool(e.name)) : allEntries;
-  const enabled = entries.filter((e) => !isOff(e.name));
-  const sum = (list: typeof entries) => list.reduce((n, e) => n + e.tokens, 0);
-  const dropped = entries.length - enabled.length;
-  const hiddenMcp = allEntries.length - entries.length;
-
   const save = (patch: Partial<RouterConfig>, msg: string) => {
     if (setRouter({ ...router, ...patch })) notify(true, msg);
   };
-  const toggle = (name: string) => {
+  const toggle = (name: string, riskyHint?: string) => {
     const wasOff = off.has(name);
+    // a "Disabling is not recommended" tool says why when the user turns it off anyway
+    const why = !wasOff && riskyHint ? ` · not recommended: ${riskyHint}` : "";
     save(
       { disabledTools: wasOff ? router.disabledTools.filter((n) => n !== name) : [...router.disabledTools, name] },
-      `${name}: ${wasOff ? "enabled" : "disabled"}: applies to the next request`,
+      `${name}: ${wasOff ? "enabled" : "disabled"}${why}: applies to the next request`,
     );
   };
   const toggleIgnoreMcp = () =>
@@ -104,13 +117,13 @@ export function ToolsScreen({
     },
     { label: "Import from system-prompts.log", onSelect: importLog },
     {
-      label: "Ignore MCP (mcp_..., plugin_...)",
+      label: "Ignore MCP (mcp_...)",
       flag: router.ignoreMcp,
       onSelect: toggleIgnoreMcp,
       onLeft: toggleIgnoreMcp,
       onRight: toggleIgnoreMcp,
     },
-    ...entries.map((e): MenuItem => {
+    ...normal.map((e): MenuItem => {
       const on = !isOff(e.name);
       const t = () => toggle(e.name);
       return {
@@ -120,6 +133,24 @@ export function ToolsScreen({
           <Text dimColor>
             {e.group}
             {e.tokens ? ` · ~${kTok(e.tokens)} tok` : ""}
+          </Text>
+        ),
+        onSelect: t,
+        onLeft: t,
+        onRight: t,
+      };
+    }),
+    ...risky.map((e): MenuItem => {
+      const on = !isOff(e.name);
+      const t = () => toggle(e.name, e.hint);
+      return {
+        label: `⚠ ${e.name}`,
+        flag: on,
+        value: (
+          <Text dimColor>
+            {e.group}
+            {e.tokens ? ` · ~${kTok(e.tokens)} tok` : ""}
+            {isOff(e.name) ? " · off!" : ""}
           </Text>
         ),
         onSelect: t,
@@ -141,8 +172,13 @@ export function ToolsScreen({
         {dropped > 0 ? ` · ${dropped} disabled` : ""}
         {entries.some((e) => !e.tokens) ? " · sizes appear after the 1st request" : ""}
       </Text>
+      {headerPinned ? (
+        <Text bold dimColor wrap="truncate-end">
+          ⚠ Disabling is not recommended
+        </Text>
+      ) : null}
       <Box marginTop={1}>
-        <Menu items={items} onBack={onBack} cursorKey="tools" reserved={reserved} />
+        <Menu items={items} onBack={onBack} cursorKey="tools" reserved={reserved} onCursor={setCursor} />
       </Box>
       {showHint ? <Hint>{hint}</Hint> : null}
     </Box>

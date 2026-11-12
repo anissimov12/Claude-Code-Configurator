@@ -1,5 +1,5 @@
 /** what Claude Code 2.1.x announces; shown in the UI even before the first request */
-export const KNOWN_TOOLS: Record<string, { group: string; hint: string }> = {
+export const KNOWN_TOOLS: Record<string, { group: string; hint: string; noDisable?: boolean }> = {
   Bash: { group: "Core", hint: "run shell commands" },
   Read: { group: "Core", hint: "read files, images, PDFs" },
   Edit: { group: "Core", hint: "exact string replacement in a file" },
@@ -22,6 +22,11 @@ export const KNOWN_TOOLS: Record<string, { group: string; hint: string }> = {
   ListAgents: { group: "Agents", hint: "list agents available for SendMessage" }, // new
   Skill: { group: "Agents", hint: "invoke a skill" },
   Workflow: { group: "Agents", hint: "multi-agent workflow scripts" },
+  ToolSearch: {
+    group: "Agents",
+    hint: "load deferred tool schemas - without it the model cannot call any listed-but-unloaded tool",
+    noDisable: true,
+  },
   CronCreate: { group: "Schedule", hint: "schedule a prompt" },
   CronDelete: { group: "Schedule", hint: "cancel a scheduled prompt" },
   CronList: { group: "Schedule", hint: "list scheduled prompts" },
