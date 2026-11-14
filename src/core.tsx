@@ -8,6 +8,7 @@
 import { render } from "ink";
 import { App, FocusRing } from "./cli/app";
 import { argv, CONFIG_PATH, loadConfig, saveConfig, withLoginHelper, type Json } from "./config";
+import { stripLegacyWindowEnv } from "./cli/data/router";
 import { loadRouter, runRouter } from "./router";
 
 
@@ -43,6 +44,21 @@ if (argv.includes("--router")) {
           "ccfg re-applied its single key path (a .bak copy was kept); restart Claude Code to take it.\n",
       );
     }
+  }
+
+  /* an older build wrote CLAUDE_CODE_MAX_CONTEXT_TOKENS / CLAUDE_CODE_DISABLE_1M_CONTEXT into
+   * settings.json ("Context window declaration"). The declaration is gone (the router scales
+   * usage against the real window itself, so it brought nothing), and a stale declaration would
+   * keep overriding Claude Code's own window. Leftovers are cleared on launch and on every save. */
+  const cleaned = stripLegacyWindowEnv(initial);
+  if (JSON.stringify(cleaned) !== JSON.stringify(initial)) {
+    saveConfig(cleaned);
+    initial = cleaned;
+    console.error(
+      `Note: ${CONFIG_PATH} carried CLAUDE_CODE_MAX_CONTEXT_TOKENS / CLAUDE_CODE_DISABLE_1M_CONTEXT\n` +
+        "left by an older ccfg build; the declaration is removed and the leftovers were cleared\n" +
+        "(a .bak copy was kept); restart Claude Code to take it.\n",
+    );
   }
 
   if (!process.stdin.isTTY) {

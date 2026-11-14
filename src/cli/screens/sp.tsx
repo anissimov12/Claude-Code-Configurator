@@ -6,8 +6,6 @@
 
 import { useEffect, useState } from "react";
 import { Box, Text, useInput } from "ink";
-import { readFileSync } from "node:fs";
-import { homedir } from "node:os";
 import { estTokens, loadRouter, type RouterConfig } from "../../router";
 import { fmtTokens } from "../data/picker";
 import {
@@ -23,13 +21,15 @@ import {
   toLines,
 } from "../data/sp";
 import { Hint, Menu, type MenuItem } from "../ui/menu";
-import { chromeFor, clampIndex, useChrome, useTerminal } from "../ui/terminal";
+import { chromeFor, clampIndex, textRows, useChrome, useTerminal } from "../ui/terminal";
 
 const SP_NOTE =
   "With the hook on, the router sends OUR system prompt instead of Claude Code's own: the model " +
   "answers through the shorter text, Claude Code's context meter counts the smaller prompt, and " +
   "the provider is paid for it too. The router records what Claude Code really sends, so " +
-  "'Edit System Prompt' can start from the live text.";
+  "'Edit System Prompt' can start from the live text. Note: with the hook on there is no need for " +
+  "the CLAUDE_CODE_ATTRIBUTION_HEADER=0 env setting - the request carries our prompt, so there is " +
+  "nothing of Claude Code's own text for that header to describe.";
 
 /*
  * The screen reads router.json itself (loadRouter + a 2 s poll, like the tools screen): the
@@ -159,22 +159,10 @@ export function SystemPromptScreen({
 
 /* MARK: the editor */
 
-const EDIT_HINTS = [
-  "^S Save · ^X Exit · ^K Cut line · ^U Paste · ^A/E Start/End of line · ^D Delete · ^W Find",
-  "^Y/^V Page up/down · ↑↓←→ Move · Home/End · Enter New line · ^Z Undo · ^R Read a file · ^G Help · Esc Exit",
-];
+const EDIT_HINT =
+  "^S Save · ^X/Esc Exit · ^K Cut line · ^U Paste · ^Z Undo · ↑/↓/←/→ Move · Home/End";
 
-const HELP_LINES = [
-  "GNU Nano layout (what the terminal can deliver through Ink):",
-  "  ^S save · ^X exit (asks Save? Y/N when unsaved, default Y) · Esc = same as ^X",
-  "  ^K cut the current line · ^U paste it back · ^D delete the char under the cursor",
-  "  ^A start of line · ^E end of line · ^W find (next occurrence, wraps around)",
-  "  ^V page down · ^Z undo · ^R read a file into the buffer (path at the prompt)",
-  "  ↑ ↓ ← → move · Home/End jump · Enter new line · type or paste to insert",
-  "  ^G toggle this help · Ctrl+C quits the app (the terminal reserves it)",
-];
-
-type Mode = "edit" | "find" | "read" | "yn";
+type Mode = "edit" | "yn";
 
 function SpEditor({
   router,
@@ -193,13 +181,10 @@ function SpEditor({
   const [baseline, setBaseline] = useState(seed);
   const [row, setRow] = useState(0);
   const [col, setCol] = useState(0);
-  const [colStart, setColStart] = useState(0);
   const [clip, setClip] = useState("");
   const [hist, setHist] = useState<{ lines: string[]; row: number; col: number }[]>([]);
   const [mode, setMode] = useState<Mode>("edit");
-  const [promptBuf, setPromptBuf] = useState("");
   const [msg, setMsg] = useState("");
-  const [help, setHelp] = useState(false);
 
   const dirty = fromLines(lines) !== baseline;
   const text = fromLines(lines);
@@ -208,22 +193,34 @@ function SpEditor({
   const chrome = useChrome();
   const head = chrome + 2; // title + stats line
   const statusShown = mode !== "edit" || msg !== "";
-  const bottomRows = help
-    ? HELP_LINES.length + 2 // the help lines + their own hint
-    : (mode === "edit" ? 3 : 0) + (statusShown && !help ? 1 : 0); // the two hint lines + their blank
+  const bottomRows = (mode === "edit" ? 1 + textRows(EDIT_HINT, columns) : 0) + (statusShown ? 1 : 0);
   const body = Math.max(3, rows - head - bottomRows - 1); // -1 = the chrome slack
   const numW = String(Math.max(1, lines.length)).length;
-  const VIEW_W = Math.max(10, columns - numW - 1);
+  /* the app frame is paddingX={1} (two columns) and the gutter is numW + 1 - a wrapped segment
+   * must fit inside what is left, or the row overflows and Ink truncates it with "…" instead */
+  const VIEW_W = Math.max(10, columns - 2 - numW - 1);
+
+  const wrapSegments = (line: string, w: number): [number, number][] => {
+    const segs: [number, number][] = [];
+    let s = 0;
+    while (line.length - s > w) {
+      let e = s + w;
+      const sp = line.lastIndexOf(" ", e - 1); // break after a space near the edge when there is one
+      if (sp > s + w / 2) e = sp + 1;
+      segs.push([s, e]);
+      s = e;
+    }
+    segs.push([s, line.length]);
+    return segs;
+  };
 
   const pushHist = () => setHist((h) => [...h.slice(-199), { lines: [...lines], row, col }]);
 
   const jump = (r: number, c: number) => {
     const rr = clampIndex(r, lines.length);
     const line = lines[rr] ?? "";
-    const cc = Math.max(0, Math.min(c, line.length));
     setRow(rr);
-    setCol(cc);
-    setColStart((s) => Math.min(Math.max(s, 0), Math.max(0, cc - VIEW_W + 1)));
+    setCol(Math.max(0, Math.min(c, line.length)));
     setMsg("");
   };
 
@@ -242,7 +239,6 @@ function SpEditor({
         return;
       }
     }
-    notify(true, `System Prompt editor: ${doSave ? "saved and " : ""}closed`);
     onBack();
   };
 
@@ -275,7 +271,6 @@ function SpEditor({
       setLines(next);
       setRow(row + parts.length - 1);
       setCol(parts[parts.length - 1]!.length);
-      setColStart(0);
     }
     setMsg("");
   };
@@ -286,7 +281,6 @@ function SpEditor({
     setLines([...lines.slice(0, row), cur.slice(0, col), cur.slice(col), ...lines.slice(row + 1)]);
     setRow(row + 1);
     setCol(0);
-    setColStart(0);
     setMsg("");
   };
 
@@ -304,7 +298,6 @@ function SpEditor({
       setLines([...lines.slice(0, row - 1), prev + cur, ...lines.slice(row + 1)]);
       setRow(row - 1);
       setCol(prev.length);
-      setColStart(Math.max(0, prev.length - VIEW_W + 1));
     } else setHist((h) => h.slice(0, -1));
     setMsg("");
   };
@@ -330,7 +323,6 @@ function SpEditor({
     next[row] = "";
     setLines(next);
     setCol(0);
-    setColStart(0);
     setMsg("");
   };
 
@@ -355,76 +347,12 @@ function SpEditor({
     setMsg("Undone");
   };
 
-  const page = (d: number) => jump(row + d * (body - 2), col);
-
-  const doFind = () => {
-    const typed = promptBuf.trim();
-    const q = typed.toLowerCase();
-    setMode("edit");
-    setPromptBuf("");
-    if (!q) {
-      setMsg("Find: empty - cancelled");
-      return;
-    }
-    for (let i = row; i < lines.length; i++) {
-      const at = (lines[i] ?? "").toLowerCase().indexOf(q, i === row ? col + 1 : 0);
-      if (at >= 0) {
-        jump(i, at);
-        setMsg(`Found at line ${i + 1}`);
-        return;
-      }
-    }
-    for (let i = 0; i <= row; i++) {
-      const at = (lines[i] ?? "").toLowerCase().indexOf(q);
-      if (at >= 0 && (i < row || at < col)) {
-        jump(i, at);
-        setMsg(`Found at line ${i + 1} (wrapped)`);
-        return;
-      }
-    }
-    setMsg(`Not found: "${typed}"`);
-  };
-
-  const readFile = () => {
-    const p = promptBuf.trim().replace(/^"|"$/g, "");
-    const typed = promptBuf.trim();
-    setMode("edit");
-    setPromptBuf("");
-    if (!p) {
-      setMsg("Read: empty path - cancelled");
-      return;
-    }
-    try {
-      const raw = readFileSync(p.startsWith("~") ? p.replace(/^~/, homedir()) : p, "utf8");
-      insertText(raw.replace(/\r\n/g, "\n").replace(/\r/g, "\n"));
-      setMsg(`Read ${toLines(raw).length} lines from ${typed}`);
-    } catch (e) {
-      setMsg(`Could not read ${typed}: ${(e as Error).message}`);
-    }
-  };
-
   useInput(
     (input, key) => {
-      /* prompt lines: find / read a file */
-      if (mode === "find" || mode === "read") {
-        if (key.return) return mode === "find" ? doFind() : readFile();
-        if (key.escape) {
-          setMode("edit");
-          setPromptBuf("");
-          setMsg("Cancelled");
-          return;
-        }
-        if (key.backspace || key.delete) return setPromptBuf((p) => p.slice(0, -1));
-        if (input && !key.ctrl && !key.meta) setPromptBuf((p) => p + input);
-        return;
-      }
-
-      /* Save? Y/N asked by ^X when the buffer is dirty */
       if (mode === "yn") {
         if (input === "n" || input === "N") {
           setMode("edit");
-          setMsg("Exit cancelled - keep editing, ^S saves");
-          return;
+          return leave(false);
         }
         if (input === "y" || input === "Y" || key.return) {
           setMode("edit");
@@ -438,53 +366,14 @@ function SpEditor({
         return;
       }
 
-      /* help overlay: ^G */
-      if (help) {
-        if (key.escape || key.return || (key.ctrl && input === "g")) setHelp(false);
-        return;
-      }
-
-      /* Ctrl+letter - the GNU Nano block */
       if (key.ctrl && input.length === 1) {
         const c = input.toLowerCase();
         if (c === "s") return void save();
         if (c === "x") return tryExit();
         if (c === "k") return cutLine();
-        if (c === "u" || c === "y") return paste();
-        if (c === "d") return deleteChar();
-        if (c === "a") {
-          setCol(0);
-          setColStart(0);
-          setMsg("");
-          return;
-        }
-        if (c === "e") {
-          const len = (lines[row] ?? "").length;
-          setCol(len);
-          setColStart(Math.max(0, len - VIEW_W + 1));
-          setMsg("");
-          return;
-        }
-        if (c === "w") {
-          setMode("find");
-          setPromptBuf("");
-          setMsg("");
-          return;
-        }
-        if (c === "v") return page(1);
+        if (c === "u") return paste();
         if (c === "z") return undo();
-        if (c === "r") {
-          setMode("read");
-          setPromptBuf("");
-          setMsg("");
-          return;
-        }
-        if (c === "g") {
-          setHelp(true);
-          setMsg("");
-          return;
-        }
-        return; // ^C stays with the app's own quit handler
+        return; // ^C stays with the app's own quit handler; the other Ctrl letters do nothing
       }
 
       /* navigation and editing */
@@ -508,19 +397,16 @@ function SpEditor({
       }
       if (key.home) {
         setCol(0);
-        setColStart(0);
         setMsg("");
         return;
       }
       if (key.end) {
-        const len = (lines[row] ?? "").length;
-        setCol(len);
-        setColStart(Math.max(0, len - VIEW_W + 1));
+        setCol((lines[row] ?? "").length);
         setMsg("");
         return;
       }
-      if (key.pageUp) return page(-1);
-      if (key.pageDown) return page(1);
+      if (key.pageUp) return jump(0, col);
+      if (key.pageDown) return jump(lines.length - 1, col);
       if (key.return) return insertNewline();
       if (key.backspace || key.delete) return backspace();
       if (key.tab) return insertText("  ");
@@ -529,23 +415,24 @@ function SpEditor({
     { isActive: true },
   );
 
-  /* keep the viewport and the horizontal scroll aligned with the cursor */
-  const lineLen = (lines[clampIndex(row, lines.length)] ?? "").length;
-  const effCol = Math.min(col, lineLen);
-  const effStart =
-    effCol < colStart ? effCol : effCol >= colStart + VIEW_W ? Math.max(0, effCol - VIEW_W + 1) : colStart;
+  /* the cursor sits in the wrapped segment that holds col; a cursor at the very end of a line
+   * falls onto the segment that ends there, so it is always visible */
+  const segs = lines.map((ln, i) => wrapSegments(ln, VIEW_W).map(([a, b]) => ({ line: i, a, b })));
+  const flat = segs.flat();
+  const curLine = lines[clampIndex(row, lines.length)] ?? "";
+  const atSeg = (s: { line: number; a: number; b: number }) =>
+    s.line === row && ((col >= s.a && col < s.b) || (col === curLine.length && s.b === col));
+  const cursorAt = flat.findIndex(atSeg);
 
-  const first = Math.max(0, Math.min(row - Math.floor(body / 2), Math.max(0, lines.length - body)));
-  const shown = lines.slice(first, first + body);
+  /* paginate by wrapped rows, keeping the cursor's row near the middle of the body */
+  const anchor = cursorAt >= 0 ? cursorAt : 0;
+  const top = Math.max(0, Math.min(anchor - Math.floor(body / 2), Math.max(0, flat.length - body)));
+  const shown = flat.slice(top, top + body);
 
   const statusLine =
-    mode === "find"
-      ? `Find: ${promptBuf}${promptBuf ? " · Enter - next · Esc - cancel" : " (type, Enter)"}`
-      : mode === "read"
-        ? `Read a file into the buffer: ${promptBuf} · Enter - insert · Esc - cancel`
-        : mode === "yn"
-          ? "Save modified buffer? (Y/N, default Y) · Enter = Y · n/Esc = keep editing"
-          : msg;
+    mode === "yn"
+      ? "Save modified buffer? (Y/n, default Y) · Esc - keep editing"
+      : msg;
 
   return (
     <Box flexDirection="column">
@@ -562,57 +449,40 @@ function SpEditor({
             : "hook off - saving stores without sending"
         } · line ${row + 1}/${lines.length}`}
       </Text>
-      {help ? (
-        <Box flexDirection="column">
-          {HELP_LINES.slice(0, Math.max(3, body)).map((l, i) => (
-            <Text key={i} dimColor wrap="truncate-end">
-              {l}
-            </Text>
-          ))}
-        </Box>
-      ) : (
-        <Box flexDirection="column">
-          {shown.map((ln, i) => {
-            const idx = first + i;
-            const isCur = idx === row;
-            const line = lines[idx] ?? "";
-            const slice = line.slice(effStart, effStart + VIEW_W);
-            const curAt = isCur ? effCol - effStart : -1;
-            return (
-              <Box key={idx}>
-                <Text bold={isCur} dimColor={!isCur}>
-                  {`${String(idx + 1).padStart(numW)} `}
-                </Text>
-                <Text wrap="truncate-end">
-                  {curAt >= 0 ? (
-                    <>
-                      {slice.slice(0, Math.max(0, curAt))}
-                      <Text inverse>{line.slice(effCol, effCol + 1) || " "}</Text>
-                      {line.slice(effCol + 1, effStart + VIEW_W)}
-                    </>
-                  ) : (
-                    slice
-                  )}
-                </Text>
-              </Box>
-            );
-          })}
-        </Box>
-      )}
-      {statusShown && !help ? (
+      <Box flexDirection="column">
+        {shown.map((s, i) => {
+          const isCur = s.line === row;
+          const line = lines[s.line] ?? "";
+          const curAt = isCur && atSeg(s) ? col - s.a : -1;
+          return (
+            <Box key={i}>
+              {/* the number marks the head of a logical line; the wrapped continuation rows leave
+                  the gutter blank, so the numbers still count real \n breaks, not wrap rows.
+                  one exception: the cursor's row carries its number too, to be findable */}
+              <Text bold={isCur} dimColor={!isCur}>
+                {s.a === 0 || top + i === cursorAt ? `${String(s.line + 1).padStart(numW)} ` : " ".repeat(numW + 1)}
+              </Text>
+              <Text wrap="truncate-end">
+                {curAt >= 0 ? (
+                  <>
+                    {line.slice(s.a, Math.max(s.a, s.a + curAt))}
+                    <Text inverse>{line.slice(col, col + 1) || " "}</Text>
+                    {line.slice(col + 1, s.b)}
+                  </>
+                ) : (
+                  line.slice(s.a, s.b)
+                )}
+              </Text>
+            </Box>
+          );
+        })}
+      </Box>
+      {statusShown ? (
         <Text bold wrap="truncate-end">
           {statusLine}
         </Text>
       ) : null}
-      {help ? (
-        <Hint>Esc / ^G / Enter - back to the buffer</Hint>
-      ) : mode === "edit" ? (
-        <Hint>
-          {EDIT_HINTS[0]}
-          {"\n"}
-          {EDIT_HINTS[1]}
-        </Hint>
-      ) : null}
+      {mode === "edit" ? <Hint>{EDIT_HINT}</Hint> : null}
     </Box>
   );
 }

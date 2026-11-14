@@ -14,24 +14,11 @@ export const NATIVE_WINDOW_1M = 1_000_000;
  * The window Claude Code believes the requested model has. With [1m] it assumes 1M. The suffix
  * may arrive in the model name or be stripped client-side and replaced by the context-1m beta
  * header, so both are checked.
- *
- * ccfg can correct that assumption: CLAUDE_CODE_MAX_CONTEXT_TOKENS in settings.json (written by
- * the TUI, remembered here as declaredWindow) is the window Claude Code assumes for an ID it does
- * not recognize. An unknown ID carrying [1m] is sized as 1M and the variable is ignored, unless
- * CLAUDE_CODE_DISABLE_1M_CONTEXT is set too (remembered as declared1mHold) - then the ID is sized
- * like the same spelling without the suffix, i.e. the declared window again.
  */
-export type NativeCfg = Pick<RouterConfig, "declaredWindow" | "declared1mHold">;
-
-export const is1mTagged = (incoming: string, req: Request) =>
-  /\[1m\]\s*$/i.test(incoming) || /context-1m/i.test(req.headers.get("anthropic-beta") ?? "");
-
-export function nativeFor(incoming: string, req: Request, cfg?: NativeCfg): number {
-  const declared = cfg?.declaredWindow ?? 0;
-  const tagged = is1mTagged(incoming, req);
-  if (declared >= 1024 && (!tagged || cfg?.declared1mHold)) return declared;
-  return tagged ? NATIVE_WINDOW_1M : NATIVE_WINDOW;
-}
+export const nativeFor = (incoming: string, req: Request) =>
+  /\[1m\]\s*$/i.test(incoming) || /context-1m/i.test(req.headers.get("anthropic-beta") ?? "")
+    ? NATIVE_WINDOW_1M
+    : NATIVE_WINDOW;
 
 
 export const CTX_FIELDS = [

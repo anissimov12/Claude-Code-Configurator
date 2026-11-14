@@ -19,7 +19,7 @@ import {
 } from "../../router";
 import { Shine } from "../ui/badge";
 import { Hint, Menu, type MenuItem } from "../ui/menu";
-import { chromeFor, clampIndex, useChrome, useTerminal } from "../ui/terminal";
+import { chromeFor, useChrome, useTerminal } from "../ui/terminal";
 
 const kTok = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));
 
@@ -36,7 +36,6 @@ export function ToolsScreen({
 }) {
   const [cat, setCat] = useState<ToolCatalog>(() => loadToolsCatalog());
   const { rows, columns } = useTerminal();
-  const [cursor, setCursor] = useState(0);
   const hint = "↑↓/jk select · ←/→/Enter toggle · Esc back · applies to the next request";
   const allEntries = toolEntries(cat, router.disabledTools);
   const off = new Set(router.disabledTools);
@@ -48,19 +47,13 @@ export function ToolsScreen({
   const sum = (list: typeof entries) => list.reduce((n, e) => n + e.tokens, 0);
   const dropped = entries.length - enabled.length;
   const hiddenMcp = allEntries.length - entries.length;
-  /* the section header used to be a row inside the scrolling list: scrolling revealed it only
-   * when the cursor reached it, and ← on it could leave the screen from the middle of the
-   * list. Now the list holds only the tools and the header is pinned above it whenever the
-   * cursor is on one of the risky rows - the warning is always visible there. The Back row
-   * sits AFTER the risky tools, so being on Back means being outside the section again. */
-  const CONTROLS = 4; // Enable all, Lean preset, Import, Ignore MCP
-  const riskyFrom = CONTROLS + normal.length;
-  const riskyTo = riskyFrom + risky.length; // exclusive: risky rows are [riskyFrom, riskyTo)
-  const headerPinned = risky.length > 0 && clampIndex(cursor, riskyTo + 1) >= riskyFrom && clampIndex(cursor, riskyTo + 1) < riskyTo;
+  /* the "⚠ Disabling is not recommended" header used to be pinned above the list whenever the
+   * cursor was inside the risky rows. It is gone: the risky rows themselves still say everything
+   * - the ⚠ prefix in the label, the off! mark when disabled, and the reason in the notification */
   const { reserved, showHint } = chromeFor({
     rows,
     columns,
-    head: useChrome() + 3 + (headerPinned ? 1 : 0), // app frame, title, summary line (+ the pinned header)
+    head: useChrome() + 3, // app frame, title, summary line
     hint,
   });
 
@@ -172,13 +165,8 @@ export function ToolsScreen({
         {dropped > 0 ? ` · ${dropped} disabled` : ""}
         {entries.some((e) => !e.tokens) ? " · sizes appear after the 1st request" : ""}
       </Text>
-      {headerPinned ? (
-        <Text bold dimColor wrap="truncate-end">
-          ⚠ Disabling is not recommended
-        </Text>
-      ) : null}
       <Box marginTop={1}>
-        <Menu items={items} onBack={onBack} cursorKey="tools" reserved={reserved} onCursor={setCursor} />
+        <Menu items={items} onBack={onBack} cursorKey="tools" reserved={reserved} />
       </Box>
       {showHint ? <Hint>{hint}</Hint> : null}
     </Box>

@@ -84,13 +84,6 @@ export interface RouterConfig {
   scaleUsage: boolean;
   /** hard cap on the context window of every model, in tokens (0 = no cap) */
   maxContext: number;
-  /** write the model's real window into settings.json env (CLAUDE_CODE_MAX_CONTEXT_TOKENS), so Claude
-   *  Code stops assuming 200k for an ID it does not recognize (the "isn't recognized" startup warning) */
-  declareWindow: boolean;
-  /** the window ccfg declared there (0 = nothing declared); the router scales usage against this value */
-  declaredWindow: number;
-  /** whether CLAUDE_CODE_DISABLE_1M_CONTEXT was written with it (a [1m] ID then sizes like the bare one) */
-  declared1mHold: boolean;
   /** keep an apiKeyHelper in settings.json so Claude Code does not nag "Not logged in" */
   hideLogin: boolean;
   /** Windows autostart choice as the user left it in the Autostart row (undefined = never decided);

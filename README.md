@@ -15,9 +15,7 @@
 
 **Local router** - a tiny proxy on `127.0.0.1:3456` that accepts Anthropic Messages requests and translates them to OpenAI-compatible `chat/completions`, complete with streaming, tool calls, and images. You pick a model as `provider,model`, and the router takes care of sending it to the right place.
 
-**Scale usage** - tells Claude Code how big the context window really is, so the usage bar actually makes sense. You can also set a hard cap (*Max context*) and use the (Beta) `[1m]` suffix for `/model` entries.
-
-**Context window declaration** - for a model ID Claude Code does not recognize it assumes 200k tokens and warns about it. ccfg writes the real window into `settings.json` (`CLAUDE_CODE_MAX_CONTEXT_TOKENS`), so the context meter and auto-compact match the model.
+**Scale usage** - tells Claude Code how big the context window really is, so the usage bar actually makes sense. You can also set a hard cap (*Max context*) and use the (Beta) `[1m]` suffix for `/model` entries. (The old `CLAUDE_CODE_MAX_CONTEXT_TOKENS` declaration is gone - the router scales the numbers itself, against the model's real window.)
 
 **Claude Desktop Router (BETA)** - Claude Code Desktop only accepts `claude-...` model names, so ccfg hands out one fake model ID per provider model (the hash of the pair, so it stays the same) and the router resolves it back to the real provider and model.
 

@@ -14,7 +14,7 @@ import {
   isOn,
   modeLabel,
   NUM_SETTINGS,
-  PRIVACY_KEYS,
+  PRIVACY_FLAGS,
   type DefaultMode,
 } from "../data/settings";
 import { EDIT_HINT, Hint, Menu, type MenuItem } from "../ui/menu";
@@ -65,7 +65,11 @@ export function Settings({
     { isActive: editing !== null },
   );
 
-  const allPrivate = PRIVACY_KEYS.every((k) => isOn(env, k));
+  /* a flag counts as set when it carries its disable value: "1" normally, "0" for an off-style
+   * one (CLAUDE_CODE_ATTRIBUTION_HEADER=0) */
+  const privateOf = (f: { key: string; off?: string }) =>
+    f.off ? env[f.key] === f.off : isOn(env, f.key);
+  const allPrivate = PRIVACY_FLAGS.every(privateOf);
 
   const items: MenuItem[] = [
     {
@@ -73,16 +77,28 @@ export function Settings({
       flag: allPrivate,
       onSelect: () =>
         apply(
-          Object.fromEntries(PRIVACY_KEYS.map((k) => [k, allPrivate ? null : "1"])),
+          Object.fromEntries(
+            PRIVACY_FLAGS.map((f) => [f.key, allPrivate ? null : (f.off ?? "1")]),
+          ),
           allPrivate
             ? "Telemetry and traffic enabled"
             : "Telemetry, reports and extra traffic disabled",
         ),
     },
     ...BOOL_SETTINGS.map((s): MenuItem => {
-      const on = isOn(env, s.key);
-      const toggle = () => apply({ [s.key]: on ? null : "1" }, `${s.label}: ${on ? "off" : "on"}`);
-      return { label: s.label, flag: on, onSelect: toggle, onLeft: toggle, onRight: toggle };
+      const value = s.off ?? "1"; // an off-style flag is written as its value (e.g. "0"), not deleted
+      const on = s.off ? env[s.key] === s.off : isOn(env, s.key);
+      const toggle = () => apply({ [s.key]: on ? null : value }, `${s.label}: ${on ? "off" : "on"}`);
+      return {
+        label: s.label,
+        flag: on,
+        value: s.off && router.systemPrompt.enabled ? (
+          <Text dimColor>not needed - the hook replaces the system prompt</Text>
+        ) : undefined,
+        onSelect: toggle,
+        onLeft: toggle,
+        onRight: toggle,
+      };
     }),
     {
       label: "Hide “Not logged in” notice",

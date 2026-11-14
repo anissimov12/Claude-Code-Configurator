@@ -100,7 +100,7 @@ export async function handleMessages(req: Request, cfg: RouterConfig): Promise<R
 
   const rawWindow = cfg.scaleUsage ? await contextFor(provider, model) : 0;
   const window = cfg.scaleUsage ? capWindow(rawWindow, cfg) : 0;
-  const k = scaleFor(window, nativeFor(incoming, req, cfg));
+  const k = scaleFor(window, nativeFor(incoming, req));
   const ctxSrc =
     cfg.maxContext > 0 && window === cfg.maxContext && rawWindow !== window
       ? `capped by maxContext=${cfg.maxContext}, model=${rawWindow || "unknown"}`
@@ -240,7 +240,7 @@ export async function handleRequest(
     let k = 1;
     const t = cfg.scaleUsage ? resolveTarget(cfg, str(body.model), getLastProvider()) : null;
     if (t && "provider" in t)
-      k = scaleFor(capWindow(await contextFor(t.provider, t.model), cfg), nativeFor(str(body.model), req, cfg));
+      k = scaleFor(capWindow(await contextFor(t.provider, t.model), cfg), nativeFor(str(body.model), req));
     // estimate against the prompt the hook would actually send, so the number matches the next request
     const sent = applySystemPrompt(body, cfg.systemPrompt);
     if (cfg.logSystemPrompts) logSystemPrompt(sent.body, "COUNT_TOKENS", str(body.model) || "(none)");

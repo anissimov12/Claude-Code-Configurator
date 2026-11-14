@@ -11,6 +11,21 @@ import { PROVIDER_ENV } from "./providers";
 // everything the router takes over in settings.json while it is on
 export const ROUTER_ENV = [...PROVIDER_ENV, "ANTHROPIC_API_KEY"];
 
+/* The two settings.json variables the removed "Context window declaration" used to write. The
+ * declaration brought nothing that "Scale usage" does not do already (the router scales the
+ * token counts against the model's real window itself), and its value went stale the moment the
+ * picked model or its probed window changed. ccfg no longer writes either variable and clears a
+ * leftover on its launch, on every settings.json save and on the router-off restore. */
+export const LEGACY_WINDOW_ENVS = ["CLAUDE_CODE_MAX_CONTEXT_TOKENS", "CLAUDE_CODE_DISABLE_1M_CONTEXT"];
+
+export function stripLegacyWindowEnv(cfg: Json): Json {
+  const env = cfg.env ?? {};
+  if (!LEGACY_WINDOW_ENVS.some((k) => env[k] !== undefined)) return cfg; // the usual case: nothing to do
+  return withEnv(cfg, (e) => {
+    for (const k of LEGACY_WINDOW_ENVS) delete e[k];
+  });
+}
+
 /* the key may also live in apiKeyHelper ("echo <token>"), not only in env: an older build could
  * leave it there, and "Hide Not logged in notice" puts it there on purpose. Take-over and
  * restore must cover that second path, otherwise hiding the login notice loses the provider key
@@ -45,7 +60,9 @@ export function routerEnvOff(cfg: Json, r: RouterConfig): Json {
   // the user typed himself is his choice and must survive taking the router off
   if (r.backupHelper && (next.apiKeyHelper === undefined || isOurApiKeyHelper(next.apiKeyHelper)))
     next.apiKeyHelper = `echo ${r.backupHelper}`;
-  return next;
+  // the old window-declaration leftovers go with the restore too - settings.json comes back
+  // without anything ccfg stopped owning
+  return stripLegacyWindowEnv(next);
 }
 
 /** the provider of the model that was chosen last (falls back to the first/default one) */

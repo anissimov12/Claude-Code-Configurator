@@ -36,15 +36,7 @@ import {
   writePicker,
   type PickerEntry,
 } from "./data/picker";
-import { activeOf } from "./data/router";
-import {
-  declareWindowEnv,
-  fmtWindow,
-  needs1mHold,
-  syncDeclaredWindow,
-  windowToDeclare,
-} from "./data/context";
-import { fmtTokens } from "./data/picker";
+import { activeOf, stripLegacyWindowEnv } from "./data/router";
 import { autoModeDisabled, cycleMode, modeLabel, readDefaultMode } from "./data/settings";
 import { Hint, Menu, NAV_HINT } from "./ui/menu";
 import { chromeFor, ChromeContext, textRows, useTerminal } from "./ui/terminal";
@@ -77,6 +69,13 @@ export function App({ initial, routerInitial }: { initial: Json; routerInitial?:
   const [status, setStatus] = useState<{ ok: boolean; text: string } | null>(null);
   const { rows, columns } = useTerminal();
   const chrome = 3 + (status ? 1 + textRows(status.text, columns) : 0);
+  /* the ✓/✗ line under the config path clears itself 4.5 s after it appears (the editor-closed
+   * and toggle notices included); a new message replaces the line and restarts the timer */
+  useEffect(() => {
+    if (!status) return;
+    const t = setTimeout(() => setStatus(null), 4500);
+    return () => clearTimeout(t);
+  }, [status]);
   const mainHint = "↑↓ select · →/Enter open · Ctrl+C quit";
   const providersHint = `● - active provider · ${NAV_HINT}`;
   const mainChrome = chromeFor({ rows, columns, head: chrome, hint: mainHint });
@@ -95,6 +94,7 @@ export function App({ initial, routerInitial }: { initial: Json; routerInitial?:
        * both is what Claude Code warns about on start-up, and router on/off toggles it */
       const r = loadRouter();
       next = withLoginHelper(next, r.hideLogin, r);
+      next = stripLegacyWindowEnv(next); // a leftover CLAUDE_CODE_MAX_CONTEXT_TOKENS never survives a save
       saveConfig(next);
       setCfg(next);
       setStatus(msg ? { ok: true, text: `✓ ${msg}` } : null);
@@ -208,39 +208,21 @@ export function App({ initial, routerInitial }: { initial: Json; routerInitial?:
       go({ name: "settings" });
   };
 
+  // Max context: the router's hard cap on every model's window, the number Scale usage divides by.
+  // It lives only in router.json (hot reload), so it applies to the next request - no restart.
   const setMaxContext = (text: string) => {
     const n = Number(text);
     if (text && n < 1024) {
       setStatus({ ok: false, text: "✗ Max context must be at least 1024 tokens" });
       return;
     }
-    const r = { ...router, maxContext: text ? n : 0 };
-    if (!setRouter(r)) return;
-    declareCtx(r, text ? `Max context: ${n} tokens for every model` : "Max context: no cap");
-  };
-
-  // settings.json env -> the window Claude Code assumes for a model ID it does not recognize
-  // (without this it warns "isn't recognized · context assumed to be 200k tokens" and compacts at 200k)
-  const declareCtx = (r: RouterConfig, msg: string) => {
-    const w = windowToDeclare(cfg, r);
-    const next = declareWindowEnv(cfg, w, r.suffix1m);
-    const saved = commit(next, "");
-    if (!saved) return;
-    const after = { ...r, declaredWindow: w, declared1mHold: needs1mHold(w, r.suffix1m) };
-    if (after.declaredWindow !== r.declaredWindow || after.declared1mHold !== r.declared1mHold) setRouter(after);
-    setStatus({
-      ok: true,
-      text: w
-        ? `✓ ${msg} · Claude Code now assumes ${fmtWindow(w)} tokens - restart Claude Code`
-        : `✓ ${msg} · no window declared (Claude Code keeps its own)`,
-    });
-  };
-
-  const toggleDeclareWindow = () => {
-    const on = !router.declareWindow;
-    const r = { ...router, declareWindow: on };
-    if (!setRouter(r)) return;
-    declareCtx(r, on ? "Context window declaration" : "Context window declaration");
+    if (setRouter({ ...router, maxContext: text ? n : 0 }))
+      setStatus({
+        ok: true,
+        text: text
+          ? `✓ Max context: ${n} tokens for every model${router.scaleUsage ? "" : " (needs «Scale usage» in Router)"}`
+          : "✓ Max context: no cap",
+      });
   };
 
   let body: ReactNode;

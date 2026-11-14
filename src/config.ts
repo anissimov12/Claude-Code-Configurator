@@ -39,16 +39,15 @@ export const CHANGELOG: { ver: string; notes: string[] }[] = [
       "The invariant is re-applied on every save, and ccfg tidies an already-broken settings.json on launch (the usual .bak copy is kept) - a stale helper left by an older build no longer survives into the next write",
       "Turning the router on and back off carries the provider key through the helper too (router.json backupHelper), so hiding the login notice no longer loses the key typed in Connection",
       "Show current config: apiKeyHelper is listed (masked) and the screen warns when both key paths are set at once",
-      "System Prompt hook (Router -> System Prompt): when on, the router replaces the system prompt Claude Code sends with one of ours - the hook records what Claude Code really sends, so \"Edit System Prompt\" can start from the live prompt",
+      "System Prompt hook (Router -> System Prompt Hook (NEW)): when on, the router replaces the system prompt Claude Code sends with one of ours - the hook records what Claude Code really sends, so \"Edit System Prompt\" can start from the live prompt",
       "Lean current System Prompt: replaces the whole system prompt with the shortened Lean version ccfg ships (its text lives in src/config.ts; a source run prefers the author's own copy when it is in the project root)",
       "Edit System Prompt: a built-in prompt editor (nano layout) - line numbers on the left, \"System Prompt\" and ~tok above it, hotkey hints below; Ctrl+S - save, Ctrl+X - exit (asks Save? Y/N, default Y, when there are unsaved changes), Ctrl+K/U cut/paste, Ctrl+A/E line start/end, Ctrl+W find, Ctrl+Y/V page up/down",
       "Edit System Prompt opens with the starting text ccfg ships when nothing was saved yet - the condensed Claude Code prompt",
       "Claude Desktop Router (BETA): Claude Code Desktop only knows claude-... names, so ccfg hands out one fake model ID per provider model (the hash of the pair, so it is stable) and the router resolves it back to the real provider and model",
       "Claude Desktop Router: add a model of any provider, or a custom model ID; a Desktop request does not move the active provider of Claude Code",
-      "Context window declaration: ccfg writes CLAUDE_CODE_MAX_CONTEXT_TOKENS into settings.json env for a model ID Claude Code does not recognize, so it stops assuming 200k tokens (the \"isn't recognized\" startup warning) and compacts at the real window",
-      "Context window declaration: a [1m] row whose real window is below 1M also gets CLAUDE_CODE_DISABLE_1M_CONTEXT, so the declared window applies to it too",
-      "Router scales usage against the declared window, so the context meter and auto-compact match the model",
-      "Claude Tools Enable: ToolSearch listed under \"Disabling is not recommended\" (without it the model cannot load deferred tools), and the section header pinned above the list while the cursor is inside it",
+      "Context window declaration (CLAUDE_CODE_MAX_CONTEXT_TOKENS / CLAUDE_CODE_DISABLE_1M_CONTEXT) removed: it did nothing \"Scale usage\" does not already do, and its value went stale as soon as the picked model or its probed window changed. ccfg no longer writes these variables and clears leftovers an older build left in settings.json (on its launch, on every save, and when the router is turned off; a .bak copy is kept) - restart Claude Code once after updating so it drops the stale window",
+      "Router scales usage against the model's real window (200k, or 1M for a [1m] row), so the context meter and auto-compact match the model",
+      "Claude Tools Enable: ToolSearch listed under \"Disabling is not recommended\" (without it the model cannot load deferred tools); the section header is not pinned above the list anymore - the risky rows themselves carry the ⚠ prefix, the off! mark and the reason in the notification",
       "Fixed streamed tool calls losing their arguments: a provider that sends the JSON of several tool calls in pieces (parallel calls, or text between the pieces) used to have the tail of an earlier call dropped, so the model got empty arguments. The router now collects the pieces and sends each tool call as one complete block",
       "Fixed the router not starting when run from source under Node: the re-spawned router process now carries the TUI's loader flags (node --import tsx ...), previously it crashed with ERR_UNKNOWN_FILE_EXTENSION \".tsx\" before it could listen; the wait for it to come up is 12 s instead of 5 s, so a slow cold start is no longer reported as \"Router did not start\"",
       "Router autostart is no longer forced: turning the router on installs the Windows startup entry only when it was installed before, turning it off removes the entry but keeps that choice, so toggling the router no longer overwrites what the user set in the Autostart row",
@@ -56,6 +55,8 @@ export const CHANGELOG: { ver: string; notes: string[] }[] = [
       "Damaged router.json (a bad hand-edit, an interrupted save, an antivirus lock on Windows) no longer reads as 'no providers': ccfg falls back to router.json.bak and logs it once, so a probe or a hook save cannot overwrite the real config with the empty one",
       "Support for Claude Code v2.1.318",
       "Settings: the (NEW) badge taken off Default permission mode and Disable auto mode",
+      "The ✓/✗ line under the title now clears itself 4.5 seconds after appearing (every notification: editor closed, toggles, saves); a new message replaces it and restarts the timer",
+      "Max context now only caps what the router scales against (router.json, hot reload) and applies to the next request - no Claude Code restart",
       "README: install (npm) and developer sections, tested Claude Code versions v2.1.242-v2.1.318",
     ],
   },
@@ -105,7 +106,10 @@ export const CHANGELOG: { ver: string; notes: string[] }[] = [
 
 /* The shortened system prompt the "Lean current System Prompt" hook sends. This copy is what the
  * compiled binary uses; a source run prefers the author's copy from the project root when there. */
-export const LEAN_SYSTEM_PROMPT = `You are a coding agent running in a terminal. You work with the user's files and shell through tools. Be direct, accurate, and brief.
+export const LEAN_SYSTEM_PROMPT = `
+You are Claude Code, Anthropic's official CLI for Claude.
+
+You are a coding agent running in a terminal. You work with the user's files and shell through tools. Be direct, accurate, and brief.
 
 # Tools
 Available: Bash, Read, Edit, Write, Grep, Glob.

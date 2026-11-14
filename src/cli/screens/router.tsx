@@ -627,7 +627,8 @@ export function RouterScreen({
         onRight: toggleScale,
       },
       {
-        label: "System Prompt",
+        label: "System Prompt Hook",
+        badge: "(NEW)",
         value: <Text dimColor>{spSummary(router)}</Text>,
         onSelect: () => setSub({ n: "sp" }),
       },
