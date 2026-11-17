@@ -750,6 +750,19 @@ A **Stop hook** that keeps the agent working until it declares the task finished
 - Turning the check off (`/autocontinue off`) leaves the installed plugin in place; the row stays
   `installed · on` in Extra (the plugin is enabled; its own state says off). Delete it with `d`.
 
+**When it helps, when it hurts.** The check pays off on **small local models** (Qwen-class:
+`qwen3.8-flash-next`, `qwen3.8`, comparably sized local/quantized models): they often *announce*
+the next step and end the turn on it — a reply that stops at "Проект изучен, приступаю к правкам:"
+("the project is studied, starting the edits:") with no edits following. auto-continue catches
+exactly that: no `-IM_END-` in the answer → the agent is sent back, and it actually does the
+work it promised.
+
+On models **without** this habit — cloud providers, larger local models that finish what they
+start — turn the check **off** (`/autocontinue off`): every finished answer there gets one extra
+re-prompt and a whole extra generation spent to say `-IM_END-`, so the plugin costs additional
+tokens per task for zero gain. Rule of thumb: on = the model ends its turns mid-plan; off = the
+model finishes on its own and the check only bills you for the declaration.
+
 ---
 
 ## 14. What needs a Claude Code restart
