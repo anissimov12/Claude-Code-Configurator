@@ -1,0 +1,7 @@
+{
+  "name": "ccfg",
+  "description": "ccfg extras: optional Claude Code plugins shipped with Claude Code Configurator (turn them on/off from ccfg's Extra screen)",
+  "owner": { "name": "myryafka", "email": "github.com/anissimov12" },
+  "version": "0.1.0",
+  "plugins": [{ "name": "context-counter", "source": "./context-counter" }, { "name": "auto-continue", "source": "./auto-continue" }]
+}

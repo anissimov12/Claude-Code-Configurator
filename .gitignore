@@ -3,4 +3,8 @@ claude-config*
 CLAUDE*
 bin/
 TODO*
-Docs.md
+graphify*
+.claude*
+!plugins/.claude-plugin/
+plugins/**/node_modules/
+!plugins/*/.claude-plugin/

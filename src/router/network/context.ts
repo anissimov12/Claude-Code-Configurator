@@ -2,6 +2,8 @@
 .  Please preserve the attribution   .
 .      github.com/anissimov12       */
 
+import { readFileSync, renameSync, writeFileSync } from "node:fs";
+import { FACTORS_FILE } from "../system/paths";
 import { loadRouter, saveRouter } from "../system/config";
 import type { RouterConfig, RouterProvider } from "../system/types";
 
@@ -222,3 +224,119 @@ export const capWindow = (w: number, cfg: Pick<RouterConfig, "maxContext">) =>
   cfg.maxContext > 0 ? (w > 0 ? Math.min(w, cfg.maxContext) : cfg.maxContext) : w;
 export const scaleFor = (window: number, native = NATIVE_WINDOW) => (window > 0 ? native / window : 1);
 export const scaleTok = (n: number, k: number) => (k === 1 || n <= 0 ? n : Math.max(1, Math.round(n * k)));
+
+/* GET /v1/context: the live context view for the plugins (the context-counter plugin in
+ * ccfg's marketplace preview reads it every step). One slot: what the last real /v1/messages
+ * request left in the model's window — recorded the moment the request is understood (its
+ * binding, the real capped window, the scale its Claude-scale figures ride on, the router's
+ * own estimate of what it will send), and when it ends the provider's actual figures join
+ * the same record. While the request is in flight only the estimate is there; when it ends,
+ * the real ones. The figures here ride the provider's own units — real tokens, not the ones
+ * Claude Code sees through the scale — and `incoming` is kept beside the resolved name so a
+ * caller can match the record to its own step the way the log tags are matched.
+ * Concurrent requests (a background haiku call landing inside a main step) overwrite the
+ * slot: best effort, the callers check `incoming` before they trust the fill. */
+export interface ServedRec {
+  seq: number; // total arrival order (Date.now() can tie on the ms)
+  at: number; // epoch of its arrival
+  incoming: string; // the model name Claude Code sent it as
+  provider: string;
+  model: string; // what the name resolved to
+  window: number; // capped real window (0 = never resolved one)
+  k: number; // the scale actually applied to Claude's figures (1 = Scale usage off)
+  est: number; // what it is estimated to send (real units, riding the learned tokenizer factor)
+  estRaw: number; // the same before the factor - kept for learning it (not exposed by /v1/context)
+  in: number; // provider's actual input tokens (0 = not reported, or still in flight)
+  out: number;
+  done: boolean; // the request ended and its figures landed
+}
+let served: ServedRec | null = null;
+let seqN = 0;
+
+/* Learned chars→tokens factor per model. The body estimate (stringify length / 4) rides a
+ * different tokenizer than the provider actually pays, and the gap is not a constant: a
+ * history full of escaped-JSON tool payloads inflates the char count far more than it
+ * inflates real tokens, so publishing the raw estimate made the in-flight figures disagree
+ * with the provider's done ones by up to 2x — and every consumer (the log, /v1/context,
+ * count_tokens, the plugins that snap to them) swung between the two at every snap.
+ * Each completed request teaches its ratio (the provider's real input over the estimate it
+ * actually rode — corrected or not, the EMA stays self-consistent), clamped and smoothed,
+ * and every later estimate for that model rides the factor. Persisted to tok-factors.json
+ * (atomic .tmp → rename like the other data files) so a restart wakes with what was learned,
+ * but writes are throttled: one learning lands per completed request, and saving each of
+ * them would rewrite the file every step for a figure worth 0.1% — 30 s between writes
+ * keeps it off the request path entirely. */
+const tokFactors = new Map<string, number>();
+try {
+  const j: any = JSON.parse(readFileSync(FACTORS_FILE, "utf8"));
+  if (j && typeof j === "object")
+    for (const [k, v] of Object.entries(j)) {
+      const n = Number(v);
+      if (k && Number.isFinite(n) && n > 0) tokFactors.set(k, n);
+    }
+} catch {}
+let facSaved = 0;
+function saveFactors() {
+  const now = Date.now();
+  if (now - facSaved < 30_000) return;
+  try {
+    // no mode 0600 here (Windows chmod is a no-op anyway): the file holds tokenizer ratios, not secrets
+    writeFileSync(FACTORS_FILE + ".tmp", JSON.stringify(Object.fromEntries(tokFactors), null, 2) + "\n");
+    renameSync(FACTORS_FILE + ".tmp", FACTORS_FILE);
+    facSaved = now;
+  } catch {}
+}
+export const factorFor = (pId: string, model: string) => tokFactors.get(`${pId},${ctxKey(model)}`) ?? 1;
+function learnFactor(pId: string, model: string, estUsed: number, realIn: number) {
+  if (!(estUsed > 100) || !(realIn > 0)) return;
+  const key = `${pId},${ctxKey(model)}`;
+  const obs = Math.min(5, Math.max(0.2, realIn / estUsed));
+  tokFactors.set(key, obs * 0.7 + (tokFactors.get(key) ?? 1) * 0.3);
+  saveFactors();
+}
+
+/** the request is understood and about to go upstream (the handler calls this): the slot
+ * becomes its record; `window`/`k` are what the Claude-scale figures ride on (0/1 when
+ * Scale usage is off) — the view keeps the real window known so far regardless, and
+ * returns the record's own handle so the request can close itself even once replaced */
+export function noteArrival(
+  cfg: RouterConfig,
+  p: RouterProvider,
+  incoming: string,
+  model: string,
+  window: number,
+  k: number,
+  estRaw: number,
+  est: number,
+): ServedRec {
+  const known = cfg.scaleUsage ? window : capWindow(knownContext(p, model), cfg);
+  served = {
+    seq: ++seqN,
+    at: Date.now(),
+    incoming,
+    provider: p.id,
+    model,
+    window: known,
+    k: cfg.scaleUsage ? k : 1,
+    est,
+    estRaw,
+    in: 0,
+    out: 0,
+    done: false,
+  };
+  return served;
+}
+
+/** its actual token figures, as the request ends (0 in = the provider did not report);
+ * they land on the record the arrival returned — the exact handle, so a record replaced
+ * in the slot (or sharing the model name with the live one) still closes itself honestly */
+export function noteCompletion(rec: ServedRec, inTokens: number, outTokens: number) {
+  learnFactor(rec.provider, rec.model, rec.estRaw, inTokens); // the done figures calibrate the estimate of the next one
+  rec.in = inTokens;
+  rec.out = outTokens;
+  rec.done = true;
+}
+
+export function contextView() {
+  return served;
+}

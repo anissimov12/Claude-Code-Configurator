@@ -9,7 +9,9 @@
   },
   "files": [
     "bin",
+    "plugins",
     "LICENSE.txt",
+    "DOCS.txt",
     "claude.req.version",
     "README.md"
   ],

@@ -12,7 +12,7 @@ import { parseTools, isServerSearchTool } from "../tools/parse";
 import { recordTools } from "../tools/catalog";
 import { applyToolFilter } from "../tools/filter";
 import { getLastProvider, modelNames, resolveModel, setLastProvider } from "../network/models";
-import { capWindow, contextFor, knownContext, manualContext, nativeFor, scaleFor, scaleTok } from "../network/context";
+import { capWindow, contextFor, contextView, factorFor, knownContext, manualContext, nativeFor, noteArrival, noteCompletion, scaleFor, scaleTok, type ServedRec } from "../network/context";
 import { desktopError, desktopTarget } from "../network/desktop";
 import { buildUpstream, systemText } from "../convert/request";
 import { convertResponse } from "../convert/response";
@@ -100,7 +100,8 @@ export async function handleMessages(req: Request, cfg: RouterConfig): Promise<R
 
   const rawWindow = cfg.scaleUsage ? await contextFor(provider, model) : 0;
   const window = cfg.scaleUsage ? capWindow(rawWindow, cfg) : 0;
-  const k = scaleFor(window, nativeFor(incoming, req));
+  const native = nativeFor(incoming, req);
+  const k = scaleFor(window, native);
   const ctxSrc =
     cfg.maxContext > 0 && window === cfg.maxContext && rawWindow !== window
       ? `capped by maxContext=${cfg.maxContext}, model=${rawWindow || "unknown"}`
@@ -127,6 +128,17 @@ export async function handleMessages(req: Request, cfg: RouterConfig): Promise<R
   recordTools(parseTools(sent.body.tools));
   const toolFilter = applyToolFilter(sent.body, cfg.disabledTools, cfg.ignoreMcp);
   body = toolFilter.body;
+  // the /v1/context slot: the request's binding and the fill its filtered body will
+  // carry, stamped before it goes upstream so a plugins' GET during a long step
+  // already sees this step's request. The estimate rides the model's learned
+  // chars→tokens factor: raw chars/4 disagrees with what the provider pays by up to
+  // 2x (it swings with how much escaped-JSON payload the history holds), and the
+  // un-calibrated figure made every consumer (this log, /v1/context, the plugins
+  // snapping to it) jump between the in-flight estimate and the done provider usage.
+  const estRaw = estimateTokens(body);
+  const tkFactor = factorFor(provider.id, model);
+  const estIn = Math.round(estRaw * tkFactor);
+  const rec = noteArrival(cfg, provider, incoming, model, window, k, estRaw, estIn);
   const t0 = Date.now();
   const ac = new AbortController();
   req.signal.addEventListener("abort", () => ac.abort());
@@ -155,10 +167,9 @@ export async function handleMessages(req: Request, cfg: RouterConfig): Promise<R
     return errorResponse(up.status, message);
   }
 
-  const estIn = estimateTokens(body);
   const initialClaudeEstimate = scaleTok(estIn, k);
   const initialPct = window > 0 ? `${(estIn / window * 100).toFixed(2)}%` : "n/a";
-  log(`${tag}${body.stream ? " (stream)" : ""} ${up.status} in ${Date.now() - t0}ms | context_estimate_chars_div4=${estIn} | claude_code_input_estimate=${initialClaudeEstimate} | provider_context_window=${window || "unknown"} | estimated_provider_context_used=${initialPct} | scale=${k.toFixed(6)} | tools_sent=${toolFilter.kept}/${toolFilter.total}`);
+  log(`${tag}${body.stream ? " (stream)" : ""} ${up.status} in ${Date.now() - t0}ms | context_estimate_calibrated=${estIn} | chars_div4=${estRaw} | estimate_factor=${tkFactor.toFixed(3)} | claude_code_input_estimate=${initialClaudeEstimate} | provider_context_window=${window || "unknown"} | estimated_provider_context_used=${initialPct} | scale=${k.toFixed(6)} | tools_sent=${toolFilter.kept}/${toolFilter.total}`);
 
   if (!body.stream) {
     const raw = await up.json();
@@ -166,6 +177,7 @@ export async function handleMessages(req: Request, cfg: RouterConfig): Promise<R
     const upstreamOut = Number(raw.usage?.completion_tokens ?? 0);
     const realPct = window > 0 && upstreamIn > 0 ? `${(upstreamIn / window * 100).toFixed(2)}%` : "n/a";
     log(`${tag} TOKEN_CONTEXT | claude_code_input_tokens=${scaleTok(upstreamIn || estIn, k)} | provider_actual_input_tokens=${upstreamIn || "n/a"} | provider_context_window=${window || "unknown"} | provider_context_used=${realPct} | scale=${k.toFixed(6)} | provider_output_tokens=${upstreamOut || "n/a"} | claude_code_output_tokens=${upstreamOut ? scaleTok(upstreamOut, k) : "n/a"} | input_source=${upstreamIn ? "provider_usage" : "estimate_chars_div4"}`);
+    noteCompletion(rec, upstreamIn, upstreamOut);
     return Response.json(convertResponse(raw, incoming, k));
   }
   if (!(up.headers.get("content-type") ?? "").includes("text/event-stream")) {
@@ -174,9 +186,10 @@ export async function handleMessages(req: Request, cfg: RouterConfig): Promise<R
     const upstreamOut = Number(raw.usage?.completion_tokens ?? 0);
     const realPct = window > 0 && upstreamIn > 0 ? `${(upstreamIn / window * 100).toFixed(2)}%` : "n/a";
     log(`${tag} TOKEN_CONTEXT | claude_code_input_tokens=${scaleTok(upstreamIn || estIn, k)} | provider_actual_input_tokens=${upstreamIn || "n/a"} | provider_context_window=${window || "unknown"} | provider_context_used=${realPct} | scale=${k.toFixed(6)} | provider_output_tokens=${upstreamOut || "n/a"} | claude_code_output_tokens=${upstreamOut ? scaleTok(upstreamOut, k) : "n/a"} | input_source=${upstreamIn ? "provider_usage" : "estimate_chars_div4"}`);
+    noteCompletion(rec, upstreamIn, upstreamOut);
     return synthesizeStream(raw, incoming, estIn, k);
   }
-  return streamResponse(up, incoming, ac, estIn, tag, k, window);
+  return streamResponse(up, rec, incoming, ac, estIn, tag, k, window);
 }
 
 let cache: { mtime: number; cfg: RouterConfig } | null = null;
@@ -235,18 +248,48 @@ export async function handleRequest(
     });
   }
 
+  if (req.method === "GET" && path === "/v1/context") {
+    // the live context view for plugins (the context-counter plugin polls it each
+    // turn step): the last real /v1/messages request that reached this router, with
+    // its binding, the REAL capped window the model has (never the 200k/1M Claude
+    // Code assumes), and the fill in REAL units - the router's estimate of what that
+    // request sends while it is in flight, the provider's actual figures once it
+    // ended. served = null before the first one.
+    const v = contextView();
+    if (!v) return Response.json({ ok: true, served: null });
+    return Response.json({
+      ok: true,
+      served: {
+        at: v.at, // epoch of its arrival
+        seq: v.seq, // total arrival order: Date.now() can tie on the ms
+        incoming: v.incoming, // the model name Claude Code sent it as
+        provider: v.provider,
+        model: v.model, // what that name resolved to
+        window: v.window, // real capped window (0 = never resolved one)
+        scale: v.k, // what the Claude-scale figures ride on
+        estimate: v.est, // what it is estimated to send (real units, riding the model's learned tokenizer factor)
+        estimate_raw: v.estRaw, // the same before the factor - a plugin can calibrate its own char estimates against it
+        usage: v.done && (v.in || v.out) ? { input_tokens: v.in, output_tokens: v.out } : null,
+        done: v.done,
+      },
+    });
+  }
+
   if (req.method === "POST" && path === "/v1/messages/count_tokens") {
     const body = await req.json().catch(() => ({}));
     let k = 1;
-    const t = cfg.scaleUsage ? resolveTarget(cfg, str(body.model), getLastProvider()) : null;
-    if (t && "provider" in t)
+    const t = resolveTarget(cfg, str(body.model), getLastProvider());
+    if (cfg.scaleUsage && t && "provider" in t)
       k = scaleFor(capWindow(await contextFor(t.provider, t.model), cfg), nativeFor(str(body.model), req));
     // estimate against the prompt the hook would actually send, so the number matches the next request
     const sent = applySystemPrompt(body, cfg.systemPrompt);
     if (cfg.logSystemPrompts) logSystemPrompt(sent.body, "COUNT_TOKENS", str(body.model) || "(none)");
-    const estimate = estimateTokens(applyToolFilter(sent.body, cfg.disabledTools, cfg.ignoreMcp).body);
+    const estRaw = estimateTokens(applyToolFilter(sent.body, cfg.disabledTools, cfg.ignoreMcp).body);
+    // the same learned chars→tokens factor the next real request will ride, so the
+    // number Claude Code gets here matches the input_tokens it gets with that request
+    const estimate = t && "provider" in t ? Math.round(estRaw * factorFor(t.provider.id, t.model)) : estRaw;
     const reported = scaleTok(estimate, k);
-    const window = t && "provider" in t ? capWindow(await contextFor(t.provider, t.model), cfg) : 0;
+    const window = cfg.scaleUsage && t && "provider" in t ? capWindow(await contextFor(t.provider, t.model), cfg) : 0;
     const realPct = window > 0 ? `${(estimate / window * 100).toFixed(2)}%` : "n/a";
     log(`${str(body.model) || "(none)"} COUNT_TOKENS | claude_code_input_estimate=${reported} | provider_input_estimate=${estimate} | provider_context_window=${window || "unknown"} | estimated_provider_context_used=${realPct} | source=router_estimate_not_provider_tokenizer`);
     return Response.json({ input_tokens: reported });

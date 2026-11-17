@@ -17,6 +17,11 @@
 
 **Scale usage** - tells Claude Code how big the context window really is, so the usage bar actually makes sense. You can also set a hard cap (*Max context*) and use the (Beta) `[1m]` suffix for `/model` entries. (The old `CLAUDE_CODE_MAX_CONTEXT_TOKENS` declaration is gone - the router scales the numbers itself, against the model's real window.)
 
+**Extra (plugins)** - the *Extra* screen manages ccfg's optional Claude Code plugins, shipped in the `plugins/` folder (the app's own marketplace): install, on/off, uninstall from the TUI - installing adds the marketplace, deleting the last plugin removes it, so nothing is left behind. ccfg drives it through Claude Code's own `claude plugin` CLI (it never writes `enabledPlugins`/`extraKnownMarketplaces` by hand), and a plugin's hooks load at the next Claude Code start. Two ship with ccfg:
+
+- **context-counter** - shows `(used/total)` of the live context at the end of the hint line. The numbers come from the router's `GET /v1/context`: the provider/model it resolved, the model's *real* capped window (never the 200k/1M Claude Code assumes), and the fill - the router's estimate while a request streams, the provider's actual tokens once it ended (calibrated by a learned per-model chars→tokens factor, so it lands where the provider's real figures will).
+- **auto-continue** - at the end of every generation the plugin checks the agent's last answer: ending with `-IM_END-` (nothing after it) means the task is done and the agent stops; an answer without it is sent back to finish, and the check repeats at each next generation end. `/autocontinue` (`on`/`off`/`toggle`) switches it, the state survives reinstalls, a runaway prompt gets at most 30 continuations, and a stop parked on background work is passed through.
+
 **Claude Desktop Router (BETA)** - Claude Code Desktop only accepts `claude-...` model names, so ccfg hands out one fake model ID per provider model (the hash of the pair, so it stays the same) and the router resolves it back to the real provider and model.
 
 **System Prompt hook** - with it on, the router replaces the huge system prompt Claude Code sends (~25-30k tokens) with one of yours: the shortened Lean version built into ccfg, or your own text edited in a built-in nano-style editor (`Router -> System Prompt`). The provider is paid for the smaller prompt and Claude Code's context meter counts it too. "Edit System Prompt" opens with the built-in starting prompt and can start from the live prompt the router recorded.
@@ -25,13 +30,13 @@
 
 **Tools Disable** - hide specific Claude Code tools from the model entirely. It just never sees them, so it won't try to call them. The app keeps a catalog of every tool Claude Code has ever announced.
 
-**`/model` management** - edit your model list (`availableModels`) and import aliases straight from your settings or the router.
+**`/model` management** - edit your model list (`modelPicker.options`), import aliases straight from your settings or the router, and add models by *fetching* them: `+ Add model` opens the provider's `/models` list with a search line and a provider switcher; picking a model reads its context window and opens the editor prefilled (model ID, label, Context).
 
 **Router autostart** - on Windows the router can start with the system (Registry `Run` + hidden launcher). Toggle it and check whether it's running, right from the TUI.
 
 **Permission modes** - pick Claude Code's `permissions.defaultMode` (manual, accept edits, plan, auto, bypass permissions) and turn its auto mode off (`disableAutoMode`), right from Settings.
 
-**Environment settings** - edit `ANTHROPIC_*` and other environment values in `settings.json` directly. Every save keeps a `.bak` copy, so a bad change is easy to undo.
+**Environment settings** - switch Claude Code's privacy flags (`DISABLE_TELEMETRY`, error reporting, nonessential traffic, auto-updater) and numeric limits (`CLAUDE_CODE_MAX_OUTPUT_TOKENS`, `MAX_THINKING_TOKENS`, `API_TIMEOUT_MS`) in `settings.json`, and write the `ANTHROPIC_*` keys through the provider form. Every save keeps a `.bak` copy, so a bad change is easy to undo.
 
 ---
 

@@ -1,0 +1,532 @@
+import { atom, derive, read, update } from 'claude-code'
+import type { Register, EngineInterface } from 'claude-code'
+import type { Usage } from '../types'
+
+const fmt = (n: number) =>
+  n >= 1_000_000
+    ? `${Math.round(n / 10_000) / 100}M`
+    : n >= 1_000
+    ? `${Math.round(n / 100) / 10}k`
+    : `${n}`
+
+const usageAtom = atom({ plugin: 'context-counter', key: 'usage' } as const, null)
+const tailValue = derive([usageAtom], (u) =>
+  u === null ? null : `(${fmt(u.used)}/${fmt(u.window)})`)
+
+const MAX = 100_000
+const est = (chars: number) => Math.ceil(chars / 4)
+// Refresh gate step: 1k tokens, coarser than the displayed 0.1k, so mid-stream
+// writes are rarer; snaps (seed, measure, stop chunk) stay exact.
+const TICK = 1_000
+const displayOf = (n: number) => Math.round(n / TICK)
+
+type Provider = {
+  id: string
+  name?: string
+  models?: { model?: string; sonnet?: string; opus?: string; fable?: string; haiku?: string }
+  contexts?: { [model: string]: string }
+  probed?: { [model: string]: string }
+}
+type RouterCfg = {
+  enabled?: boolean
+  port?: number
+  token?: string
+  scaleUsage?: boolean
+  active?: string
+  maxContext?: number
+  systemPrompt?: { enabled?: boolean; useLean?: boolean; custom?: string }
+  desktop?: { enabled?: boolean; aliases?: { id: string; provider: string; model: string }[] }
+  providers?: Provider[]
+}
+
+const ctxKey = (m: string) => m.trim().replace(/\[1m\]$/i, '').toLowerCase()
+
+// Fold a model name for tag matching: drop the provider prefix and the
+// `[1m]` beta suffix the engine may have applied on either side.
+const normModel = (m: string) => {
+  const comma = m.indexOf(',')
+  return ctxKey(comma >= 0 ? m.slice(comma + 1) : m)
+}
+
+// manual rows win, then the fold-insensitive row, then the provider's single
+// agreed value (mirrors the router's manualContext); probed fills the rest.
+const windowOf = (p: Provider, name: string): number => {
+  const ctx = p.contexts ?? {}
+  const exact = Number(ctx[name])
+  if (exact > 0) return exact
+  const want = ctxKey(name)
+  let best = 0
+  for (const [k, v] of Object.entries(ctx)) {
+    if (ctxKey(k) === want && Number(v) > 0) best = Number(v)
+  }
+  if (best) return best
+  const vals = [...new Set(Object.values(ctx).map(Number).filter((n) => n > 0))]
+  if (vals.length === 1) best = vals[0] ?? 0
+  if (best) return best
+  const probed = p.probed ?? {}
+  const pExact = Number(probed[name])
+  if (pExact > 0) return pExact
+  for (const [k, v] of Object.entries(probed)) if (ctxKey(k) === want && Number(v) > 0) return Number(v)
+  return 0
+}
+
+const ALIASES = ['sonnet', 'opus', 'fable', 'haiku'] as const
+const namesOf = (p: Provider): string[] => {
+  const m = p.models ?? {}
+  return [m.model, m.sonnet, m.opus, m.fable, m.haiku].filter((x): x is string => !!x)
+}
+
+const targetOf = (c: RouterCfg | null, model: string): { p: Provider; name: string } | null => {
+  if (!c || !c.enabled) return null
+  const ps = c.providers ?? []
+  const raw = model.trim().replace(/\[1m\]$/i, '')
+  const lower = raw.toLowerCase()
+  const al = c.desktop?.aliases?.find(
+    (a) => (a.id ?? '').trim().replace(/\[1m\]$/i, '').toLowerCase() === lower,
+  )
+  if (al && al.model.trim()) {
+    const ap = ps.find((x) => x.id === al.provider)
+    if (ap) return { p: ap, name: al.model.trim() }
+  }
+  const comma = raw.indexOf(',')
+  if (comma > 0) {
+    const pid = raw.slice(0, comma).trim().toLowerCase()
+    const p = ps.find(
+      (x) => x.id.toLowerCase() === pid || (x.name ?? '').toLowerCase() === pid,
+    )
+    if (p) return { p, name: raw.slice(comma + 1).trim() || namesOf(p)[0] || '' }
+  }
+  const fb = ps.find((x) => x.id === actId) ?? ps.find((x) => x.id === c.active) ?? ps[0]
+  if (!fb) return null
+  const isClaude = lower.startsWith('claude') || ALIASES.some((k) => lower === k)
+  if (!isClaude && lower) {
+    const owners = ps.filter((x) => namesOf(x).includes(raw))
+    return { p: owners.find((x) => x.id === fb.id) ?? owners[0] ?? fb, name: raw }
+  }
+  const fm = fb.models ?? {}
+  const fam = ALIASES.find((k) => lower.includes(k))
+  return { p: fb, name: (fam ? fm[fam] : '') || namesOf(fb)[0] || raw }
+}
+
+let home: string | null = null
+let cfg: RouterCfg | null = null
+let cfgSeen = -1
+let actId = ''
+let actSeen = -1
+
+const loadRouter = async ($: EngineInterface): Promise<RouterCfg | null> => {
+  try {
+    if (!home) home = (await $.env.get('HOME')) || (await $.env.get('USERPROFILE')) || ''
+    if (!home) return null
+    try {
+      const act = `${home}/.claude-config/router.active`
+      const ast = await $.fs.stat(act)
+      if (actSeen !== ast.mtimeMs) {
+        actSeen = ast.mtimeMs
+        actId = (await $.fs.read(act)).trim()
+      }
+    } catch {
+      actSeen = -1
+      actId = ''
+    }
+    const path = `${home}/.claude-config/router.json`
+    const st = await $.fs.stat(path)
+    if (cfgSeen === st.mtimeMs) return cfg
+    cfgSeen = st.mtimeMs
+    cfg = JSON.parse(await $.fs.read(path)) as RouterCfg
+    return cfg
+  } catch {
+    cfg = null
+    cfgSeen = -1
+    return null
+  }
+}
+
+const kOf = (c: RouterCfg | null, model: string): number => {
+  if (!c || !c.enabled || !c.scaleUsage) return 1
+  const t = targetOf(c, model)
+  if (!t) return 1
+  const raw = windowOf(t.p, t.name)
+  const cap = c.maxContext ?? 0
+  const w = cap > 0 ? (raw > 0 ? Math.min(raw, cap) : cap) : raw
+  if (w <= 0) return 1
+  const native = /\[1m\]\s*$/i.test(model) ? 1_000_000 : 200_000
+  return native / w
+}
+
+type Served = {
+  seq: number
+  at: number
+  incoming: string
+  provider: string
+  model: string
+  window: number
+  scale: number
+  estimate: number
+  estimate_raw?: number
+  usage: { input_tokens: number; output_tokens: number } | null
+  done: boolean
+}
+
+const contextPeek = async ($: EngineInterface, c: RouterCfg | null): Promise<Served | null> => {
+  if (!c || !c.enabled || !c.token) return null
+  try {
+    const r = await $.http.fetch(
+      `http://127.0.0.1:${c.port || 3456}/v1/context`,
+      { headers: { authorization: `Bearer ${c.token}` } },
+    )
+    if (!r.ok) return null
+    return (JSON.parse(r.text) as { served: Served | null }).served ?? null
+  } catch {
+    return null
+  }
+}
+
+const realWin = (c: RouterCfg | null, model: string): number => {
+  const t = targetOf(c, model)
+  if (!t || !c) return 0
+  const raw = windowOf(t.p, t.name)
+  const cap = c.maxContext ?? 0
+  return cap > 0 ? (raw > 0 ? Math.min(raw, cap) : cap) : raw
+}
+
+const sizeOf = (v: unknown, left: number): number => {
+  if (left <= 0) return 0
+  if (typeof v === 'string') return Math.min(v.length + 2, left)
+  if (v === null || typeof v === 'number' || typeof v === 'boolean') return Math.min(String(v).length, left)
+  if (typeof v !== 'object') return 0
+  const items = Array.isArray(v) ? v : Object.values(v)
+  const names: string[] | null = Array.isArray(v) ? null : Object.keys(v)
+  let sum = 2
+  for (let i = 0; i < items.length; i++) {
+    if (i) sum += 1
+    if (names) sum += (names[i]?.length ?? 0) + 3
+    sum += sizeOf(items[i], left - sum)
+  }
+  return Math.min(sum, left)
+}
+
+const ratioIn = new Map<string, number>()
+const ratioOut = new Map<string, number>()
+const learn = (m: Map<string, number>, key: string, est: number, real: number) => {
+  if (!key || !(est > 100) || !(real > 0)) return
+  const obs = Math.min(5, Math.max(0.2, real / est))
+  m.set(key, obs * 0.7 + (m.get(key) ?? 1) * 0.3)
+}
+
+let win = 0
+let base = 0
+// The fill added since the last snap, split by where it is bound to join the
+// model's context: streamed response text rides the output ratio, prompts and
+// tool results the input ratio (they land in the next request's input).
+let accIn = 0
+let accOut = 0
+let curRin = 1
+let curRout = 1
+let shown = -1
+// The router's scale for the session's current model: what the router multiplies
+// real tokens by to land its figures on Claude Code's meter. Every figure that
+// arrives on Claude Code's scale (the stop chunk, session.measure) is divided back
+// by curK, our own char estimates ride the learned factors above — everything
+// in `base`, in `accIn`/`accOut` after the factors, and everything drawn, rides real units.
+let curK = 1
+// Epoch of the last /v1/context record consumed by a snap.
+let seenAt = 0
+// Its arrival sequence: (at, seq) together are a total order, Date.now() alone
+// can tie on the millisecond and then a newer record looks older than consumed.
+let seenSeq = 0
+// The model the last step named, so a measure can price the real window without
+// one.
+let lastModel = ""
+
+const writeNow = ($: EngineInterface, snap: boolean) => {
+  const used = base + Math.round(accOut * curRout + accIn * curRin)
+  if (!snap && displayOf(used) === displayOf(shown)) {
+    return undefined
+  }
+  shown = used
+  return update($, usageAtom, () => ({ window: win, used }))
+}
+
+export const register: Register = (on) => {
+  on('session.start', async ($, e, next) => {
+    const started = await next(e)
+    try {
+      const known = await $.session.usage({ breakdown: 'summary' })
+      const c0 = await loadRouter($)
+      const rw0 = realWin(c0, known.context.breakdown?.model ?? '')
+      win = rw0 > 0 ? rw0 : known.context.window
+      // The engine's fill figures ride whatever scale the router put on them
+      // (the meter's numbers are the router's Claude-scale output); back out
+      // by k so base counts real tokens.
+      curK = kOf(c0, known.context.breakdown?.model ?? '')
+      // The learned chars→tokens factors for the session's model (a fresh
+      // process starts them at 1; seeds of engine figures are real units
+      // already, only estimate seeds ride a ratio).
+      const stgt = targetOf(c0, known.context.breakdown?.model ?? '')
+      const skey = stgt ? `${stgt.p.id},${ctxKey(stgt.name)}` : ''
+      curRin = skey ? ratioIn.get(skey) ?? 1 : 1
+      curRout = skey ? ratioOut.get(skey) ?? 1 : 1
+      // A step may snap only to a /v1/context record written while this session
+      // runs; records from an earlier one (the same model, another conversation)
+      // must not seed a snap before this session's first request lands.
+      seenAt = known.startedAt
+      if (known.context.tokens !== undefined) {
+        base = Math.round(known.context.tokens / curK)
+      } else if (known.context.breakdown) {
+        // The engine's own estimate over every category — the system prompt,
+        // tool schemas, memory files, skills, messages — the true fill, not
+        // just what the transcript holds. `summary` computes it locally, on
+        // Claude Code's scale.
+        const bd = known.context.breakdown
+        base = Math.round(bd.totalTokens / curK)
+        // The router replaces the system prompt with its own text, so the engine's
+        // System prompt category prices a prompt the provider never sees. Swap it for
+        // our estimate of the router's text, in real units — Lean is covered too:
+        // applying Lean stores its text into custom, and promptToSend sends custom
+        // (useLean only labels it), so the condition is "enabled and a saved text".
+        const sp = c0?.systemPrompt
+        const spCustom = (sp?.custom ?? '').trim()
+        if (c0 && c0.enabled && sp?.enabled && spCustom) {
+          const sysRow = bd.categories.find((r) => /system prompt/i.test(r.name) && r.kind === 'used')
+          base = Math.round((bd.totalTokens - (sysRow?.tokens ?? 0)) / curK) + Math.round(est(spCustom.length) * curRin)
+        }
+        // A fresh session has sent nothing: the breakdown prices Claude Code's own
+        // prompt and tool schemas against a context the model does not hold yet, and
+        // the first step's snap only replaces this seed once the step's request has
+        // reached the router. An empty transcript means an empty model context —
+        // show 0, not the engine's estimate of a request that was never built.
+        try {
+          const msgs = await $.session.messages({})
+          if (Array.isArray(msgs) && msgs.length === 0) base = 0
+        } catch {
+          // No message view: keep the breakdown seed (a resumed session's context).
+        }
+      } else {
+        // No breakdown: fall back to a transcript estimate. Each answered
+        // call's result rides its `toolUses` entry (the text paired by
+        // `tool_use_id`); a user message's `toolResults` repeat that same
+        // text, so only a result whose call the return cut out (past its
+        // newest-4096 boundary) is a real addition.
+        const priced = new Set<string>()
+        let chars = 0
+        const rows = await $.session.messages({})
+        // The view can answer { deny } instead of rows — not iterable, so weigh nothing.
+        if (Array.isArray(rows))
+          for (const m of rows) {
+            chars += m.text.length
+            for (const t of m.toolUses) {
+              chars += sizeOf(t.input, MAX)
+              chars += t.text?.length ?? 0
+              priced.add(t.tool_use_id)
+            }
+            for (const r of m.toolResults ?? []) {
+              if (!priced.has(r.tool_use_id)) chars += r.text.length
+            }
+          }
+        base = Math.round(est(chars) * curRin)
+      }
+      accIn = 0
+      accOut = 0
+      await writeNow($, true)
+    } catch {
+      // No figures this session will report: the measure hook seeds later.
+    }
+    return started
+  })
+
+  on('session.measure', async ($, e, next) => {
+    // The engine's measure figures ride the router's Claude Code scale when one
+    // is in reach; back them out to real tokens. The window is the model's
+    // real one off router.json (the measure's own window is Claude Code's
+    // assumption, which a router replaces).
+    const rw = realWin(cfg, lastModel)
+    if (rw > 0) win = rw
+    if (e.context.tokens !== undefined) {
+      base = Math.round(e.context.tokens / curK)
+      accIn = 0
+      accOut = 0
+    }
+    await writeNow($, e.context.tokens !== undefined)
+
+    return next(e)
+  })
+
+  // Streaming growth: while a response streams, the output it writes so far
+  // will sit in the next request's context, so add it as an estimate chunk by
+  // chunk; the stop chunk snaps to the exact figures the API reported. A
+  // subagent's loop steps past all this: its fill is the subagent's own, and
+  // what it leaves in the main thread's context is the Agent call's result,
+  // which the main loop's `tool.call` counts in full.
+  on('turn.step', async function* ($, e, next) {
+    if (e.agentId !== undefined) {
+      for await (const chunk of next(e)) {
+        yield chunk
+      }
+      return
+    }
+    // The engine's figures and our own char/4 estimates drift against what
+    // the provider is actually sent when a router (C:\claude-scli) sits under
+    // the session: it replaces the system prompt with a shorter one, filters
+    // tools, and scales every usage number it hands Claude Code by k = window
+    // Claude assumes / the model's real one, so the figures riding the stop
+    // chunk and session.measure come back on Claude Code's scale. Everything
+    // we keep (base, accIn/accOut after the learned factors, win) rides real units: the genuine figures come
+    // straight off the router's GET /v1/context — its record names the request,
+    // the model's REAL capped window, and the fill (estimate while in flight,
+    // actual provider tokens once it ended, all real). Where no record matches
+    // (no router, off, or it is down), divide the engine's figures back by k;
+    // our char/4 estimates already count real tokens. No router: k = 1 and
+    // nothing changes — the old behavior.
+    lastModel = e.model
+    const c = await loadRouter($)
+    curK = kOf(c, e.model)
+    const rw = realWin(c, e.model)
+    if (rw > 0) win = rw
+    // The learned chars→tokens factors for this step's model (the pair the
+    // router resolves it to): raw estimates ride them until this step's done
+    // record teaches it better.
+    const tgt = targetOf(c, e.model)
+    const tkey = tgt ? `${tgt.p.id},${ctxKey(tgt.name)}` : ''
+    curRin = tkey ? ratioIn.get(tkey) ?? 1 : 1
+    curRout = tkey ? ratioOut.get(tkey) ?? 1 : 1
+    let snapped = false
+    for await (const chunk of next(e)) {
+      // The request reached the router the moment `next(e)` started: its
+      // /v1/context record is there by the first chunk, before any body
+      // streamed. Take it once per step, and only while it is newer than
+      // the last record consumed (this is this step's request) and names
+      // this step's model (a background haiku call is not).
+      if (!snapped) {
+        snapped = true
+        const s = await contextPeek($, c)
+        // (at, seq) orders records totally: a fast pair of requests can land in one
+        // millisecond and Date.now() alone would then let an older record re-snap.
+        if (s && (s.at > seenAt || (s.at === seenAt && s.seq > seenSeq)) &&
+          normModel(s.incoming) === normModel(e.model)) {
+          seenAt = s.at
+          seenSeq = s.seq
+          if (s.window > 0) win = s.window
+          base = s.usage
+            ? s.usage.input_tokens + s.usage.output_tokens
+            : s.estimate // the router publishes it calibrated to its own tokenizer, so it is real units as-is
+          accIn = 0
+          accOut = 0
+          await writeNow($, true)
+        }
+      }
+      if (chunk.kind === 'text' || chunk.kind === 'thinking') {
+        accOut += est(chunk.text.length)
+      } else if (chunk.kind === 'input') {
+        accOut += est(chunk.json.length)
+      } else if (chunk.kind === 'stop') {
+        // The request ended. When its record is back (same epoch, now done)
+        // its REAL figures are the exact word, and the pair they form with
+        // the estimates they closed (the record's own body estimate, our own
+        // chars/4 of the streamed response) teaches this model's tokenizer
+        // factors — the next step's line rides them and lands where this
+        // step's stop lands, instead of jumping to meet it. Otherwise the
+        // engine's stop usage came through the router on Claude Code's
+        // scale - divide it back by k; its output side is a real pair too
+        // (our streamed estimate over it), so learning rides that path when
+        // the record was replaced by a parallel call. No usage at all (the
+        // test mocks, a provider that never answers usage): keep the
+        // estimate line's base.
+        const u = chunk.usage
+        if (u) {
+          const s = await contextPeek($, c)
+          if (s && s.done && s.usage && s.at === seenAt && s.seq === seenSeq) {
+            // ratioIn converts OUR char/4 figures to real tokens, so it learns against
+            // the record's un-calibrated chars/4 (the same unit), never against its
+            // already-corrected estimate (that would teach a factor of ~1 and drift).
+            learn(ratioIn, tkey, s.estimate_raw ?? s.estimate, s.usage.input_tokens)
+            learn(ratioOut, tkey, accOut, s.usage.output_tokens)
+            base = s.usage.input_tokens + s.usage.output_tokens
+          } else {
+            learn(ratioOut, tkey, accOut, Math.round(u.output_tokens / curK))
+            base = Math.round(
+              (u.input_tokens + u.cache_read_input_tokens + u.cache_creation_input_tokens + u.output_tokens) / curK,
+            )
+          }
+          curRin = tkey ? ratioIn.get(tkey) ?? 1 : 1
+          curRout = tkey ? ratioOut.get(tkey) ?? 1 : 1
+          accIn = 0
+          accOut = 0
+          await writeNow($, true)
+        } else if (seenAt > 0) {
+          // no engine figures: the in-flight record already holds the truth
+          await writeNow($, true)
+        }
+        yield chunk
+        continue
+      }
+      await writeNow($, false)
+      yield chunk
+    }
+  })
+
+  // A tool's result enters the next request's context too — but only a
+  // main-loop call's: a subagent's result feeds that agent's own loop, and
+  // what reaches the main thread at all is the Agent call's record, which its
+  // own main-loop `tool.call` weighs here.
+  on('tool.call', async ($, e, next) => {
+    const r = await next(e)
+    if (e.agentId === undefined) {
+      try {
+        accIn += est(sizeOf(r.result ?? r.deny ?? '', MAX))
+        await writeNow($, false)
+      } catch {
+        // Observation only: whatever the tool did, it keeps.
+      }
+    }
+
+    return r
+  })
+
+  on('prompt.submit', async ($, e, next) => {
+    try {
+      accIn += est(e.text.length)
+      await writeNow($, false)
+    } catch {
+      // Observation only: the prompt keeps its text.
+    }
+
+    return next(e)
+  })
+
+  on('ui.render', { component: 'PromptHint' }, async ($, e, next) => {
+    if (e.surface !== 'terminal') {
+      return next(e)
+    }
+
+    const tail = await read($, tailValue)
+    if (tail === null) {
+      return next(e)
+    }
+
+    const props = e.props as { hint: string; isDraft: boolean; isWorking: boolean }
+
+    // While a turn runs and the person starts typing a draft, the engine's
+    // own draft hint (`enter joins the running turn`) rewrites the tail
+    // slot, which displaces our counter from the line. In exactly that
+    // state ride it on the line instead: a rewritten `hint` draws with the
+    // line, and nothing else touches it.
+    if (props.isDraft && props.isWorking) {
+      return next({
+        ...e,
+        props: {
+          ...e.props,
+          hint: `${props.hint} ${tail}`,
+        },
+      })
+    }
+
+    return next({
+      ...e,
+      props: {
+        ...e.props,
+        tail,
+      },
+    })
+  })
+}

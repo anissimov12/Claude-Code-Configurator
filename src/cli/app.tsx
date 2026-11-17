@@ -38,11 +38,23 @@ import {
 } from "./data/picker";
 import { activeOf, stripLegacyWindowEnv } from "./data/router";
 import { autoModeDisabled, cycleMode, modeLabel, readDefaultMode } from "./data/settings";
+import {
+  installPlugin,
+  marketplaceSource,
+  pluginsRoot,
+  probePlugins,
+  reinstallMarketplace,
+  removePlugin,
+  togglePlugin,
+  type PluginState,
+  type Probe,
+} from "./data/plugins";
 import { Hint, Menu, NAV_HINT } from "./ui/menu";
 import { chromeFor, ChromeContext, textRows, useTerminal } from "./ui/terminal";
 import { ProviderForm } from "./screens/provider";
 import { PickerScreen } from "./screens/picker";
 import { ChangelogScreen } from "./screens/changelog";
+import { ExtraScreen } from "./screens/extra";
 import { Settings } from "./screens/settings";
 import { RouterScreen } from "./screens/router";
 import { ToolsScreen } from "./screens/tools";
@@ -56,6 +68,7 @@ type Screen =
   | { name: "providers" }
   | { name: "form"; provider: Provider }
   | { name: "picker" }
+  | { name: "extra" }
   | { name: "settings" }
   | { name: "tools" }
   | { name: "changelog" }
@@ -67,6 +80,10 @@ export function App({ initial, routerInitial }: { initial: Json; routerInitial?:
   const [router, setRouterState] = useState<RouterConfig>(() => routerInitial ?? loadRouter());
   const [screen, setScreen] = useState<Screen>({ name: "main" });
   const [status, setStatus] = useState<{ ok: boolean; text: string } | null>(null);
+  const [probe, setProbe] = useState<Probe | null>(null);
+  useEffect(() => {
+    setProbe(probePlugins());
+  }, []);
   const { rows, columns } = useTerminal();
   const chrome = 3 + (status ? 1 + textRows(status.text, columns) : 0);
   /* the ✓/✗ line under the config path clears itself 4.5 s after it appears (the editor-closed
@@ -208,6 +225,67 @@ export function App({ initial, routerInitial }: { initial: Json; routerInitial?:
       go({ name: "settings" });
   };
 
+  // Extra (plugins): install / on-off / delete through `claude plugin ... --json`. Claude Code
+  // owns the settings.json keys (extraKnownMarketplaces, enabledPlugins) — ccfg only shells out,
+  // so its atomic saves never touch them. Every change lands at the next Claude Code start.
+  const reprobe = () => setProbe(probePlugins());
+  const toggleExtraPlugin = (p: PluginState) => {
+    if (!p.installed) {
+      const src = probe?.sourcePath ?? marketplaceSource(pluginsRoot());
+      if (p.stale) {
+        const rp = reinstallMarketplace(src);
+        if (!rp.ok) {
+          setStatus({ ok: false, text: `✗ Marketplace re-add failed: ${rp.text}` });
+          return;
+        }
+      }
+      const r = installPlugin(p.id, src);
+      setStatus(
+        r.ok
+          ? { ok: true, text: `✓ ${p.name} installed - restart Claude Code to see the plugin` }
+          : { ok: false, text: `✗ Install failed: ${r.text}` },
+      );
+      reprobe();
+      return;
+    }
+    const r = togglePlugin(p.id, !p.enabled);
+    if (!r.ok) {
+      setStatus({ ok: false, text: `✗ ${p.enabled ? "Disable" : "Enable"} failed: ${r.text}` });
+      return;
+    }
+    if (p.enabled && p.stale) {
+      const src = probe?.sourcePath ?? marketplaceSource(pluginsRoot());
+      const rp = reinstallMarketplace(src);
+      const ri = rp.ok ? installPlugin(p.id, src) : null;
+      setStatus(
+        rp.ok && ri && ri.ok
+          ? { ok: true, text: `✓ ${p.name} on (re-pinned to this ccfg's files) - restart Claude Code` }
+          : { ok: false, text: `✗ Re-pin failed: ${rp.text}${ri ? ` ${ri.text}` : ""}` },
+      );
+      reprobe();
+      return;
+    }
+    setStatus({
+      ok: true,
+      text: `✓ ${p.name} ${p.enabled ? "off" : "on"} - restart Claude Code to apply`,
+    });
+    reprobe();
+  };
+  const removeExtraPlugin = (p: PluginState) => {
+    if (!p.installed) return;
+    const lastOfMarketplace = (probe?.cliInstalled.length ?? 0) <= 1;
+    const r = removePlugin(p.id, lastOfMarketplace);
+    if (!r.ok) {
+      setStatus({ ok: false, text: `✗ Delete failed: ${r.text}` });
+      return;
+    }
+    setStatus({
+      ok: true,
+      text: `✓ ${p.name} deleted${r.removedMarketplace ? " (marketplace removed with it)" : ""} - restart Claude Code`,
+    });
+    reprobe();
+  };
+
   // Max context: the router's hard cap on every model's window, the number Scale usage divides by.
   // It lives only in router.json (hot reload), so it applies to the next request - no restart.
   const setMaxContext = (text: string) => {
@@ -244,6 +322,15 @@ export function App({ initial, routerInitial }: { initial: Json; routerInitial?:
             { label: "⇉ Connection", value: router.enabled ? "via Router" : current.name, onSelect: () => go({ name: "providers" }) },
             { label: "≅ Models (/models)", value: `${picker.options.length} items`, onSelect: () => go({ name: "picker" }) },
             { label: "⚙ Settings (for claude)", onSelect: () => go({ name: "settings" }) },
+            {
+              label: "✚ Extra (plugins)",
+              value: probe
+                ? probe.ok
+                  ? `${probe.plugins.filter((p) => p.installed && p.enabled).length}/${probe.plugins.length} on`
+                  : "no claude CLI"
+                : "…",
+              onSelect: () => go({ name: "extra" }),
+            },
             { label: "≡ Changelog", badge: "(NEW)", onSelect: () => go({ name: "changelog" }) },
             { label: "Show current config", onSelect: () => go({ name: "view" }) },
           ]}
@@ -342,6 +429,22 @@ export function App({ initial, routerInitial }: { initial: Json; routerInitial?:
         onSuffix1m={toggleSuffix1m}
         onBack={home}
       />
+    );
+  } else if (screen.name === "extra") {
+    body = probe ? (
+      <ExtraScreen
+        probe={probe}
+        onToggle={toggleExtraPlugin}
+        onRemove={removeExtraPlugin}
+        onBack={home}
+      />
+    ) : (
+      <Box flexDirection="column">
+        <Text bold>Extra (plugins)</Text>
+        <Box marginTop={1}>
+          <Text dimColor>Reading Claude Code's plugin registry…</Text>
+        </Box>
+      </Box>
     );
   } else if (screen.name === "changelog") {
     body = <ChangelogScreen onBack={home} />;

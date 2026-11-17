@@ -1,0 +1,897 @@
+# Docs — Claude Code Configurator (`ccfg`)
+
+This document explains what is **not visible in the interface**: how every screen works, what the
+non-obvious toggles mean, which files get created, what needs a Claude Code restart, and how to
+connect Claude Code Desktop to the local router.
+
+- Doc version: matches `ccfg` **0.5.0**
+- Tested Claude Code versions: **v2.1.242 – v2.1.318** (see `claude.req.version`)
+- License: PolyForm Noncommercial 1.0.0 — noncommercial use only
+
+---
+
+## Contents
+
+1. [Install and run](#1-install-and-run)
+2. [Files the program creates](#2-files-the-program-creates)
+3. [Main menu](#3-main-menu)
+4. [`⇉ Connection` — direct provider (no router)](#4--connection--direct-provider-no-router)
+5. [`⇄ Router` — every item explained](#5--router--every-item-explained)
+6. [`≅ Models (/models)` — the model list](#6--models-models--the-model-list)
+7. [Claude Tools Enable (BETA)](#7-claude-tools-enable-beta)
+8. [WebSearch Hook](#8-websearch-hook)
+9. [Scale usage and context window](#9-scale-usage-and-context-window)
+10. [Claude Desktop Router (BETA)](#10-claude-desktop-router-beta)
+11. [Connecting Claude Code Desktop manually](#11-connecting-claude-code-desktop-manually)
+12. [`⚙ Settings (for claude)`](#12--settings-for-claude)
+13. [`✚ Extra (plugins)`](#13--extra-plugins)
+14. [What needs a Claude Code restart](#14-what-needs-a-claude-code-restart)
+15. [Diagnostics](#15-diagnostics)
+16. [Limitations and known bugs](#16-limitations-and-known-bugs)
+17. [Architecture (for people editing the code)](#17-architecture-for-people-editing-the-code)
+18. [Data and privacy](#18-data-and-privacy)
+
+---
+
+## 1. Install and run
+
+### Published package
+
+```bash
+npm install -g @myryafka/claude-config
+ccfg
+```
+
+### From source
+
+```bash
+npm install
+npm start          # run under Bun  (bun run src/core.tsx)
+npm run dev        # run under Node (node --import tsx src/core.tsx)
+npm run build      # compile the binary → bin/ccfg (bin/ is gitignored)
+npx tsc --noEmit   # type-check (the project has no test suite)
+```
+
+### Command-line arguments
+
+| Argument | What it does |
+| --- | --- |
+| `ccfg` | Open the TUI |
+| `ccfg --file <path>` | Work with a different `settings.json` file (for example a project's own). `~` in the path is expanded |
+| `ccfg --router` | Start **only** the router, no TUI (headless mode) |
+| `ccfg --plugins-probe` | Print as JSON which plugins folder this build resolves and what the Claude Code registry says, then exit (diagnostic for plugin problems) |
+
+> `--router` is what Windows autostart and the `Router` toggle in the TUI run. You rarely start
+> it by hand: the TUI starts and stops the router process itself.
+
+### Requirements
+
+- An interactive terminal (TTY). Without one the app exits with
+  "An interactive terminal (TTY) is required".
+- Node.js or Bun. The router works under both (`Bun.serve` and a `node:http` bridge).
+
+---
+
+## 2. Files the program creates
+
+Everything lives in `~/.claude-config/` (except `settings.json` itself, which stays in `~/.claude/`).
+
+| File | What it is | Permissions / notes |
+| --- | --- | --- |
+| `~/.claude/settings.json` | Claude Code settings — **this is what the TUI edits** | A `.bak` copy of the previous state is kept next to it |
+| `~/.claude-config/router.json` | Router config: port, token, providers, webSearch, disabledTools, desktop, systemPrompt, `lastSeenSystemPrompt`, **backup** | Written `0600` (it holds API keys) |
+| `~/.claude-config/router.log` | Router journal: every request, model, context, timings | Above 1 MB the previous file becomes `router.log.old` |
+| `~/.claude-config/system-prompts.log` | The **full** system prompt and tool definitions of every request | Only when `Router → Log system prompts` is on. Above 20 MB → `.old` |
+| `~/.claude-config/tools-catalog.json` | Every tool Claude Code has ever announced | Filled automatically from live requests |
+| `~/.claude-config/router.pid` | PID of the running router process | Backup way to stop it |
+| `~/.claude-config/router.active` | id of the provider the **last chosen** `/model` model belongs to | Decides where background calls (e.g. haiku) go |
+| `~/.claude-config/autostart.vbs` | Hidden launcher for Windows autostart | UTF-16 LE + BOM so non-ASCII profile paths survive |
+| `~/.claude-config/autocontinue.json` | auto-continue's on/off state (the plugin's own file) | Survives plugin reinstalls — see §13 |
+| `~/.claude-config/tok-factors.json` | Learned per-model chars→tokens factors of the router's estimates | Written by the router as it learns |
+
+All writes are **atomic**: `.tmp` first, then rename. A `.bak` with the previous state stays next
+to `settings.json` and `router.json`.
+
+The Lean prompt and the starting text of "Edit System Prompt" ship embedded in `src/config.ts`
+(what the compiled binary uses); running from source also picks up the author's copies in the
+project root when they are there — see §5.5.
+
+---
+
+## 3. Main menu
+
+| Item | What it opens |
+| --- | --- |
+| `⇄ Router` | The router screen: on/off, providers, port, hooks, autostart |
+| `⇉ Connection` | Direct provider with an Anthropic-compatible API (no router) |
+| `≅ Models (/models)` | The model list shown in Claude Code's `/model` |
+| `⚙ Settings (for claude)` | Permissions, privacy, context limits, env flags |
+| `✚ Extra (plugins)` | ccfg's plugin marketplace: install, on/off, delete — see [§13](#13--extra-plugins) |
+| `≡ Changelog` | Version history (full-screen scroll) |
+| `Show current config` | Read-only view of `env` and `modelPicker` from `settings.json` |
+
+### TUI navigation (same on every screen)
+
+| Keys | Action |
+| --- | --- |
+| `↑` / `↓`, `j` / `k` | Move through the list |
+| `Home` / `End`, `g` / `G` | Jump to start / end |
+| `→` or `Enter` | Open / toggle / confirm |
+| `←` | Toggle left, or **back** |
+| `Esc` | Back / cancel an edit |
+| `Ctrl+C` | Quit |
+
+Checkboxes are drawn to the **left** of the name: `[x]` on, `[ ]` off. Values on the right are
+the current state (e.g. `3456` for the port).
+
+After a save the `✓` / `✗` line under the config path names what changed. It **clears itself 4.5
+seconds after appearing** (including lines like `✓ System Prompt editor: closed`); a new message
+replaces the line and restarts the timer.
+
+---
+
+## 4. `⇉ Connection` — direct provider (no router)
+
+This screen edits `settings.json` directly: `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN`,
+`ANTHROPIC_MODEL` and the aliases `ANTHROPIC_DEFAULT_{SONNET,OPUS,FABLE,HAIKU}_MODEL`.
+
+**Available providers:**
+
+| Provider | Base URL | Notes |
+| --- | --- | --- |
+| Anthropic (official) | — | the key comes from your own subscription/login |
+| OpenRouter | `https://openrouter.ai/api` | key goes to `ANTHROPIC_API_KEY` as an empty string |
+| DeepSeek | `https://api.deepseek.com/anthropic` | default aliases `deepseek-chat` |
+| Moonshot (Kimi) | `https://api.moonshot.ai/anthropic` | aliases `kimi-k2-turbo-preview` |
+| Z.AI (GLM) | `https://api.z.ai/api/anthropic` | models must be typed by hand |
+| MiniMax | `https://api.minimax.io/anthropic` | aliases `MiniMax-M2` |
+| Custom Endpoint | yours | any Anthropic-compatible `/v1/messages` server |
+
+### Form fields
+
+- **Base URL** — the Anthropic-compatible API root, without `/v1/messages`.
+- **API key** — shown masked (`sk-a…9x2`).
+- **Primary model (optional)** — `ANTHROPIC_MODEL`: the default model.
+- **Alias: Sonnet / Opus / Fable / Haiku** — `ANTHROPIC_DEFAULT_*_MODEL`. An empty value = the
+  built-in Claude model (`claude-*`). **Important:** a third-party server may not know a
+  built-in ID — then set the aliases explicitly.
+- All fields empty + `✔ Save` on Anthropic (official) = a **full reset** to the official API.
+
+> **The router owns these keys while it is on.** If the `Router` toggle is on,
+> `ANTHROPIC_BASE_URL` belongs to the router, and saving a provider here refuses with
+> "Router is on and owns ANTHROPIC_BASE_URL - turn it off first". Turn the router off first.
+
+---
+
+## 5. `⇄ Router` — every item explained
+
+The status line under the title shows `● running` / `○ stopped`, the port, and whether autostart
+is installed. The `●` marker next to a provider means "the provider of the chosen model".
+
+### 5.1 `Router` — on/off
+
+**Turning it on:**
+
+1. At least one provider is required (otherwise "Add a provider first").
+2. The current `ANTHROPIC_*` values from `settings.json` are saved into `router.json → backup`;
+   if the key lived in `apiKeyHelper` instead, its token is saved into `backupHelper`.
+3. `settings.json` gets `ANTHROPIC_BASE_URL=http://127.0.0.1:3456` and the router token (after
+   that the save is normalized to ccfg's single key path — see §12).
+4. The router process is started separately (through `wscript`, so no window ever flashes).
+5. Windows autostart: the startup entry is written **only when the user already wanted it** (the
+   Autostart row is on, or an entry from an older build already exists). Toggling the router no
+   longer overrides that choice; without an entry the router still comes up as a hidden process.
+
+**Turning it off:**
+
+1. First `settings.json` goes back to its old form (no "dead port" left in the config; the
+   provider key comes back from `backup`/`backupHelper` onto the single path the `Hide` flag says).
+2. Then `backup`/`backupHelper` are removed, the router process is stopped, the startup entry is
+   removed (your Autostart choice itself is remembered and restored when the router goes on).
+
+> **Restart Claude Code after turning the router on or off** — it reads `settings.json` at launch.
+
+### 5.2 `Autostart` (Windows only)
+
+Writes a key to `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` → `ClaudeConfigRouter`,
+value = the hidden launcher `wscript.exe //B //Nologo autostart.vbs` (no window at all, not even
+a flash). On Linux/macOS the item does nothing (support is planned). This row is the *decision*:
+`Router` on/off only *executes* it (installs on, removes the entry but remembers the wanted
+state, re-installs when the choice comes back on). Changing the port re-writes the launcher so
+autostart starts the router on the new port.
+
+### 5.3 `Log system prompts`
+
+Writes the **full** system prompt and every tool definition of each request into
+`system-prompts.log`. The file can grow fast (rotates at 20 MB). Needed for:
+
+- the tools catalog import (`Claude Tools Enable → Import from system-prompts.log`);
+- debugging: you see exactly what goes upstream.
+
+> The system prompt may contain pieces of your context and file contents — the file is
+> sensitive, don't post it online.
+
+### 5.4 `Scale usage to context`
+
+See [§9](#9-scale-usage-and-context-window). In short: the router reports token counts
+**relative to the model's real window** instead of Claude Code's hardcoded 200k, so the context
+bar and auto-compact land at the right moments.
+
+### 5.5 `System Prompt Hook` (NEW) — replacing Claude Code's prompt
+
+Claude Code sends a huge system prompt (~25–30k tokens) on **every** request. The router can
+**replace it with ours**. The saving happens per request: the provider receives a mountain of
+instructions less, Claude Code sizes its context meter against the **smaller** prompt
+(`count_tokens` is estimated from it too), so compaction comes later.
+
+| Item | What it does |
+| --- | --- |
+| `Enable` | the hook itself: on — the router sends OUR prompt, off — Claude Code's own prompt passes through |
+| `Lean current System Prompt` | applies the shortened Lean version (its text lives in `src/config.ts`), stored as `custom` |
+| `Edit System Prompt` | the built-in prompt editor (GNU Nano layout) — see below; while nothing is saved yet it opens with the condensed Claude Code prompt embedded in `src/config.ts` |
+
+**How the hook works:** the router rewrites the `system` blocks of `/v1/messages` and
+`count_tokens` before sending upstream. The router also **records** the real Claude Code prompt
+into `router.json → lastSeenSystemPrompt` — independently of whether the hook is on — so the
+editor can start from the live text instead of a blank page. `router.log` gets a line:
+
+```
+… SYSTEMPROMPT | replaced=25321 chars -> sent=1840 chars | est_tokens=460
+```
+
+and the per-request tag carries `| system=lean` / `custom` / `claude_code` (what was sent).
+
+It applies **immediately** (hot reload), no Claude Code restart needed.
+
+> Replacing the prompt changes model behaviour: Claude Code's own prompt carries instructions
+> about tools, memory and modes. After turning it on, check that the model still uses tools,
+> planning and user questions confidently.
+
+**The editor (`Edit System Prompt`):**
+
+- top: `System Prompt` on the left and `~tok` on the right (rough cost, the same chars/4 formula
+  as the router's reports), below it a `lines · chars · mode · line N/total` line
+- line numbers on the left, the cursor is an inverted block, the window scrolls with the cursor
+- bottom: the two-line GNU Nano hint bar; `^G` opens the full help sheet
+- hotkeys: `^S` Save · `^X` Exit (with unsaved edits it asks `Save? Y/N`, default **Y**; `n` or
+  `Esc` = leave without saving) · `^K` cut the current line · `^U`/`^Y` paste it back ·
+  `^A`/`^E` start/end of line · `^D` delete the char under the cursor · `^W` find (Enter = next
+  match, wraps; `Esc` cancels) · `^V` page down · `^Z` undo (step by step) · `^R` read a file
+  into the buffer (path at the prompt) · `Enter` new line · `Home`/`End` · arrows · Tab inserts
+  two spaces · a clipboard paste lands as one insert
+- `Ctrl+C` is reserved by the terminal for ccfg's own quit — the editor never relies on it
+
+> `Save` writes the buffer into `custom` and switches the mode to custom (if it was Lean). `Esc`
+> = `^X`. Saving an empty buffer = the hook sends nothing (the prompt passes through unchanged).
+> The `~tok` number and the `sending:` summary on the screen always reflect what the router
+> actually sends right now.
+
+### 5.6 `Claude Tools Enable` (BETA)
+
+See [§7](#7-claude-tools-enable-beta).
+
+### 5.7 `Claude Desktop Router` (BETA)
+
+See [§10](#10-claude-desktop-router-beta).
+
+### 5.8 `WebSearch Hook`
+
+See [§8](#8-websearch-hook).
+
+### 5.9 `Providers`
+
+The list of the router's OpenAI-compatible providers. Templates: OpenAI, OpenRouter, DeepSeek,
+Groq, Together, Mistral, Gemini, Ollama (local), LM Studio (local), Custom.
+
+**Router provider fields:**
+
+| Field | Meaning | Where it goes |
+| --- | --- | --- |
+| `Name` | display name | — |
+| `Base URL (up to /v1)` | the OpenAI-compatible API root; `/chat/completions` is appended automatically | `POST {base}/chat/completions` |
+| `API key` | the provider key | header `Authorization: Bearer <key>` |
+| `Primary model (fallback)` | the provider's default model | `models.model` |
+| `Alias: Sonnet / Opus / Fable / Haiku` | bind Claude families to provider models | `models.*` |
+| `Max output tokens (cap)` | a cap on `max_tokens` (e.g. `8192` for `deepseek-chat`) | `maxTokens` |
+
+An empty alias = "use the Primary model".
+
+**The context window** of each model is set in `≅ Models (/models)` — the row form has a
+`Context window (tokens, empty = auto)` field and a `⟳ Ask provider for context window` button.
+
+**Sampling** (`Temperature`, `Top P`, `Top K`) is set per model:
+`≅ Models (/models)` → row → `⚗ Model Settings`. These values **override** what Claude Code sent
+and go upstream as-is.
+
+> Not every provider supports `top_k` / `top_p` — some ignore them, some reject the request. For
+> OpenAI `o*`/`gpt-5*` models the router sends no custom sampling at all (reasoning models
+> reject it).
+
+### 5.10 `Port`
+
+Port `1024–65535`. Changing it while the router is on: the old process stops, the new one starts,
+`settings.json` is rewritten. **Restart Claude Code afterwards.**
+
+### 5.11 `Logs`
+
+The last lines of `router.log`. A line looks like:
+
+```
+<model> -> <provider>,<model> [ctx 128000 manual] | system=lean (stream) 200 in 1234ms | … | scale=1.562500 | tools_sent=18/24
+```
+
+`ctx` — the model's real window and its source (`manual` / `provider` / `capped by maxContext=…`),
+`system=` — which system prompt was actually sent, `scale` — the token scaling factor,
+`tools_sent` — how many tools reached the provider. The `TOKEN_CONTEXT` lines show the input
+tokens as reported to Claude Code, the provider's real numbers, the window, the used %, and which
+source the input number came from (`provider_usage` or the chars/4 estimate).
+
+---
+
+## 6. `≅ Models (/models)` — the model list
+
+This is the content of `settings.json → modelPicker.options`. Claude Code shows it in `/model`.
+
+### What a row holds
+
+| Field | Meaning |
+| --- | --- |
+| `Model ID / alias` | the model's ID. **While the router is on** it is stored as `providerId,model` — that is how the router knows where to send the request |
+| `Name in the list (label)` | the label the user sees in `/model` |
+| `Context window (tokens, empty = auto)` | a manual window value (tokens). Empty = ask the provider |
+| `Provider` | the router provider for this model; its name is also written into the row's `description` |
+
+### Important rules
+
+- **Router off** → the `Model ID` is written as-is, `Provider` is unavailable, no binding.
+- **Router on** → the ID automatically becomes `providerId,model`. The name in the ID is the
+  provider's `id` (e.g. `deepseek`, `openrouter`), not its display name.
+- **`Hide built-in list`** (`replaceBuiltInOptions`) — on: `/model` shows only your rows; off:
+  your rows are added to the built-in ones.
+- **`! The config has availableModels`** — if `availableModels` is in the config, Claude Code may
+  hide some rows. That is not a ccfg bug.
+- **`⇩ Import from provider aliases`** — adds models from the current providers' aliases
+  (`Primary`, `Sonnet`, `Opus`, `Fable`, `Haiku`) that are not in the list yet.
+- **`⇄ Change position`** — moves a row: the cursor in the list is the position, `Enter` applies.
+  Order in `/model` = order here (needs Claude Code ≥ 2.1.242).
+- **`✖ Delete`** — removes the row.
+- Row descriptions are synced automatically: `OpenRouter · 128k`, `DeepSeek · 64k`.
+- The list is read **only** from user/managed settings, not from a project's
+  `.claude/settings.local.json`.
+
+### How a model is chosen at runtime
+
+1. An explicit `providerId,model` binding — the request goes there, the model is known exactly.
+2. A bare Claude name (`sonnet`, `opus`, `haiku`, `fable`, `claude-*`) — goes to the **provider
+   of the last chosen model** (`router.active`), using that provider's model for the matching
+   alias.
+3. A bare **non-Claude** name (`deepseek-chat`) — goes to the provider that has this very model
+   configured.
+
+So: **choosing a model of another provider in `/model` moves every background call (like the
+fast `haiku` for titles) to that provider as well.** That is intentional: the "active" provider
+follows the chosen model.
+
+---
+
+## 7. `Claude Tools Enable` (BETA)
+
+Tools are what Claude Code announces to the provider. Here you can switch them off: **a disabled
+tool is never sent**, and the model physically cannot call it (unlike "forbid it in the prompt").
+
+- **`Enable all`** — remove every block.
+- **`Lean preset`** — a typical set of "rarely needed" tools: `Workflow`, `ScheduleWakeup`,
+  `CronCreate/Delete/List`, `EnterWorktree`, `ExitWorktree`, `ReportFindings`, `SendMessage`,
+  `ListAgents`, `TaskOutput`, `NotebookEdit`, `AskUserQuestion`. Saves tokens but breaks some
+  scenarios (planning, background tasks, asking the user). `ToolSearch` is **not** in the Lean
+  preset — it lives in the bottom section.
+- **`Ignore MCP (mcp_…, plugin_…)`** — throws out **all** MCP and plugin tools at once. Off by
+  default. When on, such tools are not listed at all.
+- **`Import from system-prompts.log`** — takes tool definitions from the system-prompt log.
+  Useful when the catalog is still empty (you want to fill it before the first request). Needs
+  `Log system prompts` on and at least one request through the router.
+
+The list is split into two sections:
+
+- ordinary tools (top) — toggled one by one;
+- **`⚠ Disabling is not recommended`** — tools the model cannot work without: `ToolSearch`
+  (without it the model cannot load the schemas of deferred tools, so it cannot call any of
+  them). These rows carry the `⚠` prefix in their own label, a disabled risky tool shows `off!`,
+  and turning one off prints why in the notification. There is no separate header pinned above
+  the list anymore — each risky row says it itself.
+
+**The summary line at the top** shows: how many tools reach the model, the approximate per-request
+token cost (`~12k of ~24k tok/request`), how many are hidden by MCP and how many are switched
+off manually. Tool sizes appear after the first request through the router.
+
+> Anthropic's server-side `web_search` tool (and `web_search_20250305`) is **excluded** from the
+> list on purpose: it cannot be "given" or "denied" to the model — it is a server call the router
+> intercepts itself (see §8).
+
+Changes apply **to the next request**, no Claude Code restart needed.
+
+---
+
+## 8. WebSearch Hook
+
+Claude Code can search the web, but it does it with a *nested* request to Anthropic servers using
+the server-side `web_search` tool. A third-party provider cannot serve that request, so the
+router **intercepts it itself** and answers through a plain HTTP search engine:
+
+Tavily · Brave Search · Serper (Google) · Exa · SearXNG (self-hosted, needs `format=json`)
+
+**Setup:** `Router → WebSearch Hook → Search providers → + Add search provider`.
+
+| Field | Meaning |
+| --- | --- |
+| `Name` | your own name for the search provider |
+| `Kind` | type: Tavily / Brave / Serper / Exa / SearXNG |
+| `Base URL` | empty = the default URL for that kind |
+| `API key` | needed for every kind except SearXNG |
+| `Results per search` | empty = 8 |
+
+- `Search provider (bound)` — the active provider; `←`/`→` switch it, `⟳ Test bound provider`
+  checks connectivity.
+- The answer comes in Anthropic's native format (`server_tool_use` + `web_search_tool_result`),
+  so Claude Code shows it like an ordinary search result.
+- The `WebSearch` tool **must stay enabled** in Claude Code. If you applied `Lean preset` and it
+  turned `WebSearch` off — turn it back on in `Claude Tools Enable`.
+
+---
+
+## 9. Scale usage and context window
+
+### The problem
+
+Claude Code hardcodes a **200 000** token context for any model ID it does not recognize, and
+**1 000 000** for an ID with the `[1m]` suffix. Because of that:
+
+- with a real 64k window the context bar shows 10 % instead of 100 %;
+- auto-compact fires too late (or too early);
+- the console prints "Model … isn't recognized · context assumed to be 200k tokens".
+
+### The `Scale usage` mechanism
+
+The router knows the model's real window (manual value → provider `/models` probe → cache) and
+**scales** the token counts it reports to Claude Code:
+
+```
+scale = native_window / real_window        (native = 200k or 1M)
+reported_tokens = real_tokens × scale
+```
+
+The provider still receives **real** tokens — scaling applies only to the numbers in the router's
+answer. So the provider's billing stays honest while Claude Code's meter and auto-compact land on
+the real limits.
+
+Toggled with `Router → Scale usage to context`. Applies **immediately**, no restart.
+
+### Removed: window declaration
+
+Earlier builds wrote `CLAUDE_CODE_MAX_CONTEXT_TOKENS` (and with the `[1m]` suffix on a
+below‑1M window: `CLAUDE_CODE_DISABLE_1M_CONTEXT`) into `settings.json → env`. That declaration
+brought **nothing** the scaling above does not already do: it changed only which native window
+Claude Code believed in (the scaling factor), while the meter and auto‑compact are driven by the
+token counts the router reports — and those were already scaled against the real window. Its
+value also went stale the moment the picked model or its probed window changed.
+
+ccfg no longer writes these variables, and a leftover from an older build is cleared on ccfg's
+launch, on every `settings.json` save, and when the router is turned off (a `.bak` copy kept).
+**Restart Claude Code once after updating** so the cleared value takes effect and the stale
+window stops overriding it. The startup line "Model … isn't recognized · context assumed to be
+200k tokens" can appear again — it only states the assumption the scaling hides; the meter and
+compaction still follow the model's real window.
+
+---
+
+## 10. Claude Desktop Router (BETA)
+
+Claude Code Desktop (and Cowork) can work through a gateway with an Anthropic-compatible API.
+The problem: the app accepts **only** model IDs of the form `claude-…`, and a third-party
+provider's model cannot be named that way.
+
+**ccfg's solution:** for every "provider + model" pair it issues one **fake ID**
+`claude-<12 hex>`, the hash being SHA-256 of `providerId:model`. When a request arrives with such
+an ID, the router resolves it back to the real provider and model.
+
+- The hash is **stable**: the same pair always gives the same ID — write it once, reuse it.
+- A fake ID does **not** move Claude Code's active provider: Desktop and CLI are two different
+  clients.
+- If the mode is off or the ID is unknown, the router answers a **clear error** instead of
+  silently sending the request to a default model.
+
+### The `Router → Claude Desktop Router` screen
+
+| Item | Action |
+| --- | --- |
+| `Enable` | on/off the mode (`Enter` / `←` / `→` toggle) |
+| `claude-xxxxxxxxxxxx` | a fake-ID row; on the right — `provider · model`. `Enter`/`←`/`→` on a row = **delete** |
+| `⎘ Copy model ID` | copies the model ID **under the cursor** to the clipboard |
+| `⎘ Copy API Key` | copies the router token (`sk-router-…`) to the clipboard |
+| `+ Add model` | pick a model from the providers' model lists; `✎ Custom model ID…` = type one by hand |
+
+The router token is only shown masked in the config, so for Desktop's "Gateway API key" field
+there is a separate copy button.
+
+> Deleting a row = `Enter` on it. That is not obvious, so the hint line at the bottom says it.
+
+---
+
+## 11. Connecting Claude Code Desktop manually
+
+The full path: from installing the app to picking a model.
+
+### Step 1. Install Claude Code Desktop
+
+1. Open the official page: **https://code.claude.com/docs/en/desktop**
+2. Pick your operating system and download the installer.
+3. Run the installer normally and wait for the app to open.
+
+### Step 2. Enable Developer Mode
+
+1. In the app click the **three lines (☰) in the top-left corner**.
+2. Menu: **Help → Troubleshooting → Enable Developer Mode…**
+3. Confirm — the app **restarts**.
+4. After the restart the same (☰) menu shows a **Developer** entry.
+
+### Step 3. Open the gateway settings
+
+1. ☰ → **Developer → Configure Third-Party Inference…**
+2. The configuration window opens on the **Connections** tab.
+
+### Step 4. Fill in the connection
+
+| Field | Value |
+| --- | --- |
+| `Credential kind` | **Static Api Key** |
+| `Gateway base URL` | `http://127.0.0.1:3456` |
+| `Gateway API key` | `sk-router-…` — the token from `router.json` |
+| `Gateway auth scheme` | **bearer** |
+
+**Where to get the token:** in `ccfg` → `⇄ Router` → **Claude Desktop Router** → `⎘ Copy API Key`.
+The token lives in `~/.claude-config/router.json` (`token` field) and is generated automatically
+on the router's first run.
+
+> `3456` is the default port. If you changed it in `Router → Port`, put your own there
+> (`http://127.0.0.1:<your port>`).
+
+### Step 5. Add models
+
+In the configuration window go to the **Models** tab and fill in each model:
+
+| Field | Value |
+| --- | --- |
+| `Model ID` | the fake ID from `ccfg` → `Router → Claude Desktop Router` (a `claude-xxxxxxxxxxxx`), copied with `⎘ Copy model ID` |
+| `Display Name` | a human name, e.g. `DeepSeek Chat` or `GLM-4.6` |
+| `Max Effort` | depends on the model, usually **High** |
+
+> **Model ID** is **not** the provider's real model ID. Write exactly the `claude-<hash>` ccfg
+> issued: the router resolves only those. For the pair `deepseek` + `deepseek-chat` it looks
+> like `claude-3f9a2c81d4be`.
+
+### Step 6. The rest of the settings
+
+- **Default model effort** — the default reasoning level (`low` / `medium` / `high` / `max`),
+  usually `medium` or `high`.
+- Other options (e.g. "always start with the default model") — up to your taste.
+
+### Step 7. Check
+
+The setup works **the same for Code and for Cowork** — both modes go through the same gateway.
+`ccfg` → `Router → Logs` should show lines like:
+
+```
+claude-3f9a2c81d4be -> deepseek,deepseek-chat [ctx 64000 manual] (stream) 200 in 1840ms | …
+```
+
+### Important
+
+- **The router must be running.** `Router → Router` should show `● running`. With Windows
+  autostart it comes up by itself; otherwise start it manually in the TUI.
+- If `Claude Desktop Router` in ccfg is **off**, Desktop gets
+  "Claude Desktop Router is off - turn it on in Router -> Claude Desktop Router".
+- The Desktop app **has bugs**, especially in Cowork. For Code-level agent work (a repository,
+  agent loops, MCP, hooks) use **Claude Code CLI** or the **Claude Code extension** for
+  VS Code / JetBrains — they are fully supported. Desktop is convenient as an interface, but
+  debug through the router logs.
+
+---
+
+## 12. `⚙ Settings (for claude)`
+
+### Privacy
+
+- **`Privacy: disable everything`** — one button sets `DISABLE_TELEMETRY=1`,
+  `DISABLE_ERROR_REPORTING=1`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`.
+- **`Disable auto-updater`** — `DISABLE_AUTOUPDATER=1`.
+
+### `Hide "Not logged in" notice`
+
+Claude Code must see the key through **exactly one path**: either `apiKeyHelper` in
+`settings.json` or `env.ANTHROPIC_AUTH_TOKEN` — never both (both is what Claude Code itself warns
+about on start-up: `⚠ Both ANTHROPIC_AUTH_TOKEN and apiKeyHelper set · auth may not work as
+expected`). This row decides which of the two paths ccfg uses, and it re-applies that choice on
+**every** save the app makes, so a stale copy from an older build cannot survive:
+
+- **On** — the key lives only in `apiKeyHelper: "echo <token>"` (this is what stops the "Not
+  logged in" nag — Claude Code takes the key from the helper). `ANTHROPIC_AUTH_TOKEN` is removed
+  from env in the same step, with the router on **and** without it. The router token is handed to
+  the helper; a provider key typed in `⇉ Connection` is handed to it too, and the router keeps a
+  copy of it in `router.json` while it runs (the `backupHelper` field).
+- **Off** — ccfg deletes that helper (only its own `echo …` form — a helper of any other shape is
+  the user's own command and is never touched) and puts the key back into
+  `env.ANTHROPIC_AUTH_TOKEN`. When the router is off and the helper was the only place the key
+  was kept, the token comes back from the helper itself; when the router was on, from the
+  `backup`/`backupHelper` in `router.json`.
+- `Show current config` lists `apiKeyHelper` (masked) and prints a `⚠` line when both paths are
+  somehow set at once, so the state is visible before the next Claude Code launch explains it.
+
+**Needs a Claude Code restart** — the file is read at launch. A damaged `settings.json` left by
+an older build is repaired by `ccfg` on its own launch (single path re-applied, a `.bak` copy
+kept) with a note printed to the terminal.
+
+### `1M suffix in /model` (BETA)
+
+Adds the `[1m]` suffix to every `/model` row bound to a router provider, so Claude Code treats
+such a model as 1M-context.
+
+- It changes the window shown in Claude Code's UI but does **not** increase the model's real
+  window. The router notices the `[1m]` suffix (or the `context-1m` beta header) on the request
+  and scales token counts against 1M accordingly — no extra `settings.json` variable needed.
+- **Needs a Claude Code restart and re-picking the model in `/model`.**
+
+### `Disable auto mode`
+
+`permissions.disableAutoMode = "disable"` — Claude Code cannot switch into `auto` (the fully
+automatic mode). A top-level `settings.json` property, not env.
+
+### `Default permission mode`
+
+`permissions.defaultMode`. Values (cycle with `←`/`→`):
+
+| UI value | In settings.json | Meaning |
+| --- | --- | --- |
+| manual | `default` | every action asks (Claude Code's normal behaviour) |
+| accept edits | `acceptEdits` | file changes accepted automatically |
+| plan | `plan` | planning only, no edits |
+| auto | `auto` | fully automatic mode |
+| bypass permissions | `bypassPermissions` | all checks skipped |
+
+Claude Code stores `manual` under the name `default` — ccfg does the same.
+
+### `Max context, all models`
+
+A hard ceiling on the context window for **every** model (tokens, minimum 1024). Overrides both
+manual values and what a provider reported — `Scale usage` then scales against the capped window.
+Empty = no cap. The cap lives only in `router.json` (hot reload), so it **applies to the next
+request**, no Claude Code restart.
+
+### Numeric settings
+
+| Field | Variable | Meaning |
+| --- | --- | --- |
+| `Max output tokens` | `CLAUDE_CODE_MAX_OUTPUT_TOKENS` | the reply cap |
+| `Max thinking tokens` | `MAX_THINKING_TOKENS` | the reasoning budget |
+| `API timeout (ms)` | `API_TIMEOUT_MS` | the request timeout |
+
+> `MAX_THINKING_TOKENS` acts on the Claude Code side. **The router does not translate the
+> reasoning budget into OpenAI format** — see "Limitations" below.
+
+---
+
+## 13. `✚ Extra (plugins)`
+
+The Extra screen manages ccfg's **optional Claude Code plugins**. They ship in the `plugins/`
+folder of the app — that folder *is* ccfg's own marketplace (`plugins/.claude-plugin/
+marketplace.json`), packed into the npm package next to `bin/`.
+
+### The screen
+
+| Key | Action |
+| --- | --- |
+| `Enter` / `→` | install (a not-installed plugin) · on/off (an installed one) |
+| `d` | delete an installed plugin |
+| `←` / `Esc` | back |
+
+Each row shows a checkbox (is it **on**), the version, and how it got there: `not installed`,
+`installed · on`, `installed · off`, `installed · from an older ccfg folder` (the registry points
+at a plugin folder of a previous npm install — turning such a plugin on re-pins it to this
+ccfg's files), `files missing from this ccfg`. The description of the plugin under the cursor
+shows under the list. The main menu shows the row as `✚ Extra (plugins)` with an `N/M on` badge.
+
+**How ccfg drives it:** every change shells out to Claude Code's own `claude plugin` CLI
+(`install` / `enable` / `disable` / `uninstall` / `marketplace add|remove`, `--json`). ccfg
+**never writes `enabledPlugins` / `extraKnownMarketplaces` by hand** — those keys stay Claude
+Code's, so its registry never drifts. Installing adds the marketplace; deleting the **last**
+plugin removes the marketplace with it, so nothing is left behind. The marketplace source is
+resolved from the binary's own location (compiled) or this file's (source) — never the cwd,
+so a npm update that deletes the old folder cannot leave dead paths behind.
+
+> **Plugin hooks load at the next Claude Code start** — install/toggle/delete all need a restart.
+> Diagnostic if something looks wrong: `ccfg --plugins-probe` prints (as JSON) which plugins
+> folder this build resolves and what the registry answers. Requires `claude` on PATH
+> (v2.1.318+ plugin CLI); without it the screen says so and offers nothing.
+
+### Plugin: context-counter
+
+Shows the live context fill — **`(used/total)`** — at the end of the hint line under the prompt
+input, in real token units (`12.5k/128k`).
+
+- It reads **`GET /v1/context`** from the router (§9): the provider/model the last real
+  `/v1/messages` resolved to, the model's **real capped window** (never the 200k/1M Claude Code
+  assumes), and the fill — the router's calibrated in-flight estimate while a request streams,
+  then the provider's actual input/output numbers once it ended. The estimate is calibrated by
+  the learned per-model chars→tokens factor (`tok-factors.json`), so the counter lands where the
+  provider's real figures will.
+- **The router must be running** (and the model routed through it). The counter resolves the
+  current model the same way the router does — `provider,model` binding, desktop fake IDs,
+  bare Claude aliases → the active provider — so it follows your `/model` picks.
+- Without a router answer it falls back to its own `chars/4` estimate of the conversation plus
+  the window from `router.json` (manual values → probed, mirroring the router), scaled by ccfg's
+  k-factor. Mid-stream refresh ticks are gated at 1k tokens, so the number moves at a readable
+  pace.
+
+### Plugin: auto-continue
+
+A **Stop hook** that keeps the agent working until it declares the task finished.
+
+- At the end of every generation the plugin checks the agent's last answer. **`-IM_END-` as the
+  very last token** (a code fence, quotes, or punctuation around it don't hide it) = the task is
+  done, the stop stands. Without it, the plugin sends the agent back to finish — the check
+  re-runs at the end of each next generation.
+- `/autocontinue` controls the check: bare = toggle, also `on` / `off` / `toggle` / `help`.
+- The state lives in **`~/.claude-config/autocontinue.json`** (the plugin's own file, not
+  router.json) — so it survives plugin reinstalls and reinstalls of ccfg. A fresh install is
+  **on**.
+- Protections: one runaway prompt gets at most **30 continuations**, then the agent's natural
+  stop stands (the cap counts per prompt, not per session). A stop parked on in-flight
+  **background work** is passed through — continuing over it would kill the wake-up. Subagent
+  ends are left alone (the check runs on the main loop only).
+- Turning the check off (`/autocontinue off`) leaves the installed plugin in place; the row stays
+  `installed · on` in Extra (the plugin is enabled; its own state says off). Delete it with `d`.
+
+---
+
+## 14. What needs a Claude Code restart
+
+| Action | Restart needed? |
+| --- | --- |
+| Router on/off | **Yes** |
+| Changing the port | **Yes** |
+| The `[1m]` suffix | **Yes** (+ re-pick the model in `/model`) |
+| `Hide "Not logged in" notice` | **Yes** |
+| Changing the provider in `⇉ Connection` | **Yes** |
+| Plugin install / on-off / delete in `✚ Extra` | **Yes** — a plugin's hooks load at the next Claude Code start |
+| The `/model` list | No — picked up on the next Claude Code launch |
+| `Max context`, `Scale usage`, `WebSearch Hook`, `Claude Tools Enable`, `System Prompt Hook` | **No** — applies to the next request |
+| Provider/model edits in the router | **No** — the router re-reads `router.json` on mtime change (hot reload) |
+
+---
+
+## 15. Diagnostics
+
+### Fast router check
+
+```bash
+curl http://127.0.0.1:3456/health
+# {"ok":true,"app":"claude-config-router","port":3456,"pid":12345}
+```
+
+### Common problems
+
+| Symptom | Cause and fix |
+| --- | --- |
+| `✗ Write error` on save | `settings.json` is damaged or not writable. A `.bak` sits next to it — restore by hand |
+| `⚠ Both ANTHROPIC_AUTH_TOKEN and apiKeyHelper set · auth may not work as expected` at Claude Code start-up | `settings.json` carries the key through both paths (an older ccfg build could leave it that way). ccfg fixes this by itself: its launch re-applies the single key path (a `.bak` copy kept, a note printed), and every ccfg save keeps the invariant (§12). Flip `⚙ Settings → Hide "Not logged in" notice` if you want to pick the path yourself, then restart Claude Code |
+| `is not valid JSON - using router.json.bak instead` in `router.log` | `router.json` was hand-edited into invalid JSON or a write was interrupted (an antivirus lock on Windows). ccfg falls back to the backup copy, so providers survive; fix or delete `router.json` — the next TUI save rebuilds it from the backup + defaults |
+| Claude Code does not see your models | not restarted after edits, or `availableModels` is hiding the rows |
+| `Router has no providers` | add one: `Router → Providers → + Add provider` |
+| `401 Invalid router token` | `settings.json` and `router.json` diverged. Turn the router off and on again — every ccfg save now rewrites the router token onto its single key path (env or the helper, see §12) |
+| `[Provider] 404 not found` | the provider does not know this model — check the model ID in `Router → Providers` |
+| `Model … isn't recognized · context assumed to be 200k tokens` | the model is not recognized by Claude Code. Set the window manually in `≅ Models` (`Context window`) |
+| Model silent / hangs | look at `Router → Logs`: the line shows the upstream status and, on an error, the provider's reply text |
+| `Router did not start` / `cannot listen on :3456 … EADDRINUSE` in `router.log` | another router process already holds the port — usually the npm-installed `ccfg` router, an old process, or autostart. Stop it there (or change the port), then turn the router on again |
+| Running from source with `npm run dev`, router never starts (crashes on start) | builds up to 0.3.34 re-spawned the router **without** the `--import tsx` flag (`ERR_UNKNOWN_FILE_EXTENSION ".tsx"`); fixed in 0.5.0 — the spawned router now inherits the TUI's loader flags. The wait for it to come up is 12 s (also since 0.5.0), so a slow cold start is no longer reported as a failure |
+| Claude Code plugins disappeared | `Ignore MCP` is on — turn it off in `Claude Tools Enable` |
+| `✚ Extra` says `no claude CLI` | `claude` is not on PATH (the plugin CLI needs v2.1.318+). Install/launch Claude Code once, then reopen Extra |
+| A plugin row reads `installed · from an older ccfg folder` | a npm update deleted the folder the registry points at. `Enter` on the row re-pins it to this ccfg's files, then restart Claude Code; `ccfg --plugins-probe` shows what the registry answers |
+| A plugin's hooks do nothing | Claude Code was not restarted — a plugin's hooks load at the next start only (see §14) |
+| context-counter shows nothing | the router is off, or the model does not go through it — the counter reads the router's `GET /v1/context` (§13) |
+| Model behaves strangely / not like Claude | check what actually goes upstream (§15, last part): a `System Prompt` replacement or a provider-specific prompt can change behaviour; `ToolSearch` disabled is also a common cause — see §7 |
+| Claude Code Desktop cannot connect | check: the router is running, `Claude Desktop Router` is on, Desktop has `http://127.0.0.1:3456` and the right `sk-router-…`, and its Model List holds the **fake** IDs |
+| Windows: the router did not come up after a reboot | check `Router → Autostart` (it should be on) and that `autostart.vbs` was not deleted |
+
+### Where to see what really goes to the provider
+
+Turn on `Router → Log system prompts` and open `~/.claude-config/system-prompts.log` — there you
+see the system prompt, the tool list and all request parameters. This is the fastest way to
+understand why a model behaves differently than expected.
+
+---
+
+## 16. Limitations and known bugs
+
+- **Claude Code Desktop — BETA.** The app itself has bugs (especially Cowork). For agent-level
+  Code work use Claude Code CLI or the VS Code / JetBrains extension.
+- **Effort / thinking budget is not translated.** The router converts the request to OpenAI
+  format but does not yet pass `effort` (and the reasoning budget) to the provider.
+  `Max Effort` in Desktop currently only affects its own interface.
+- **The reasoning budget (`MAX_THINKING_TOKENS`)** acts on the Claude Code side, but
+  `thinking.budget_tokens` itself is not carried into the OpenAI request.
+- **`top_k`** is not part of the OpenAI spec: providers that know it use it, the others ignore
+  (or, on strict gateways, may reject the request).
+- **Third-party models with Claude Code's instructions** — Claude Code expects Claude; on
+  GPT/DeepSeek/GLM behaviour can differ (tool format, answer length). Replacing the system
+  prompt (§5.5) amplifies this: the replaced prompt must fit the provider you route to.
+- **Autostart is Windows-only** for now. On Linux/macOS the item is inactive (planned).
+- **Claude Code version.** Tested on v2.1.242 – v2.1.318. Newer versions may change the
+  `modelPicker` format or the tool list.
+
+---
+
+## 17. Architecture (for people editing the code)
+
+```
+src/
+├─ core.tsx                 entry: --router → proxy only, otherwise the TUI
+├─ config.ts                CONFIG_PATH, APP_VERSION, CHANGELOG, withEnv/withPermissions,
+│                           withLoginHelper, LEAN/DEFAULT prompts, atomic settings.json save
+├─ cli/
+│  ├─ app.tsx               screen router, commit()/setRouter() — the only write paths
+│  ├─ data/                 providers · picker · router · settings · sp · plugins — logic without UI
+│  ├─ screens/              main · router · providers · form · picker · settings · tools ·
+│  │                         desktop · sp (System Prompt Hook + nano editor) · extra (plugins) ·
+│  │                         modelfetch · changelog · view
+│  └─ ui/                   menu · form · terminal · badge · clipboard · util · focus
+└─ router/
+   ├─ server/               run.ts (Bun.serve | node:http) · handler.ts · node.ts
+   ├─ convert/              request.ts · response.ts · stream.ts (AnthropicEmitter)
+   ├─ network/              models.ts (addressing) · context.ts (window & scaling) · desktop.ts
+   ├─ tools/                parse · catalog · filter · known · types
+   ├─ system/               paths · config · logging · process · types · util
+   ├─ systemprompt.ts       system-prompt replacement + recording the live Claude Code prompt
+   └─ websearch.ts          intercepting the nested web_search call
+
+plugins/                    ccfg's own marketplace (shipped in the npm package, next to bin/)
+├─ .claude-plugin/marketplace.json
+├─ context-counter/         hooks/register.tsx — the (used/total) hint from GET /v1/context
+└─ auto-continue/           hooks/register.tsx — the -IM_END- Stop check + /autocontinue
+```
+
+The Lean prompt and the editor's starting text are kept in `src/config.ts` — that is what the
+compiled binary uses. Running from source additionally reads the author's copies from the project
+root when they are there. Keep the embedded text and those copies in sync.
+
+Principles worth keeping:
+
+- **One write path.** `commit()` (for `settings.json`) and `setRouter()` (for `router.json`) —
+  every change goes through them; both save atomically and keep a `.bak`. Plugins are the one
+  exception: `data/plugins.ts` changes Claude Code's registry **only** through `claude plugin
+  ... --json`, never by writing the registry keys itself.
+- **The router re-reads `router.json` on mtime change** — so TUI edits apply to the very next
+  request without restarting the process.
+- **Code must run under both Bun and plain Node** (`server/node.ts` is the `node:http` bridge).
+  The compiled binary must work from its internal virtual FS (`selfCommand()` in
+  `system/process.ts` detects the `~BUN` / `$bunfs` paths). `selfCommand()` also carries the
+  parent's loader flags (`--import tsx` → absolute file URL) into the re-spawned router, or the
+  child dies with `ERR_UNKNOWN_FILE_EXTENSION`.
+- **Every source file starts with the author's attribution block** — keep it.
+- There is no test suite: verify changes by running the TUI or exercising the router
+  (`--router` + its `/health`).
+
+---
+
+## 18. Data and privacy
+
+- `router.json` holds the provider **API keys**, the router token, and `lastSeenSystemPrompt`
+  (the last system prompt Claude Code really sent) — the file is written `0600`. Don't commit it.
+- `system-prompts.log` can contain the system prompt, fragments of your context and file
+  contents. It is started **manually** (the `Log system prompts` switch) and is for debugging.
+- The router listens on **127.0.0.1 only** — unreachable from the network. It is a local tool.
+- In `⇉ Connection`, OpenRouter's key is stored in `ANTHROPIC_API_KEY` as an **empty string** so
+  the official Anthropic key does not leak to a third-party provider by accident.
+
+---
+
+*This document matches `ccfg` 0.5.0. When the program updates, check `≡ Changelog` in the TUI and
+`claude.req.version` — the supported Claude Code versions are recorded there.*

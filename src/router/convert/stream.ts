@@ -5,7 +5,7 @@
 import { log } from "../system/logging";
 import { rand } from "../system/util";
 import type { AnyObj } from "../system/types";
-import { scaleTok } from "../network/context";
+import { noteCompletion, scaleTok, type ServedRec } from "../network/context";
 import { mapStop } from "./response";
 
 /** Turns OpenAI deltas into a valid Anthropic event sequence.
@@ -151,6 +151,7 @@ export const SSE_HEADERS = {
 
 export function streamResponse(
   up: Response,
+  rec: ServedRec,
   incoming: string,
   ac: AbortController,
   estIn: number,
@@ -223,7 +224,16 @@ export function streamResponse(
               outChars += d.content.length;
               em.text(d.content);
             }
-            for (const tc of d.tool_calls ?? []) em.tool(tc);
+            // outChars feeds the no-usage reportedOut fallback below: tool-call
+            // arguments land in the context too, so count their fragments —
+            // otherwise the estimate stands without them and the counter jumps
+            // down by the args' size at a step that streamed a big Edit/Write
+            for (const tc of d.tool_calls ?? []) {
+              const a = tc.function?.arguments;
+              if (typeof a === "string") outChars += a.length;
+              else if (a) outChars += JSON.stringify(a).length;
+              em.tool(tc);
+            }
             if (ch.finish_reason) finish = ch.finish_reason;
           }
         }
@@ -233,6 +243,7 @@ export function streamResponse(
         const claudeInput = scaleTok(reportedIn, k);
         const realPct = window > 0 && realInput > 0 ? `${(realInput / window * 100).toFixed(2)}%` : "n/a";
         log(`${tag} TOKEN_CONTEXT | claude_code_input_tokens=${claudeInput} | provider_actual_input_tokens=${realInput || "n/a"} | provider_context_window=${window || "unknown"} | provider_context_used=${realPct} | scale=${k.toFixed(6)} | provider_output_tokens=${usage.out || "n/a"} | claude_code_output_tokens=${scaleTok(reportedOut, k)} | input_source=${usage.in ? "provider_usage" : "estimate_chars_div4"}`);
+        noteCompletion(rec, usage.in, usage.out); // closes this request's /v1/context record
         em.end(finish, {
           in: scaleTok(reportedIn, k),
           out: scaleTok(reportedOut, k),

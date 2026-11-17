@@ -15,6 +15,10 @@ import { loadRouter, runRouter } from "./router";
 if (argv.includes("--router")) {
   // headless proxy: started hidden by the configurator / Windows autostart
   runRouter();
+} else if (argv.includes("--plugins-probe")) {
+  // headless Extra diagnostic: the plugins folder THIS build locates and the registry's answer
+  const { pluginsRoot, marketplaceSource, probePlugins } = await import("./cli/data/plugins");
+  console.log(JSON.stringify({ root: pluginsRoot(), source: marketplaceSource(), probe: probePlugins() }, null, 1));
 } else {
   let initial: Json = {};
   try {

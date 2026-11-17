@@ -1,0 +1,7 @@
+{
+  "name": "context-counter",
+  "version": "0.1.1",
+  "description": "Shows used/total context tokens at the end of the hint line under the prompt input.",
+  "author": { "name": "myryafka", "email": "github.com/anissimov12" },
+  "types": "./types/index.d.ts"
+}
