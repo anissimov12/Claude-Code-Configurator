@@ -6,7 +6,7 @@
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Box, Spacer, Text, useCursor, useInput } from "ink";
-import { contextFor, modelItems, modelItemId, modelsEndpoint, type RouterProvider } from "../../router";
+import { contextFor, fetchModelRows, type RouterProvider } from "../../router";
 import { provLabel } from "../data/picker";
 import { Hint } from "../ui/menu";
 import { chromeFor, clampIndex, textRows, useChrome, useTerminal } from "../ui/terminal";
@@ -97,27 +97,9 @@ export function ModelFetchScreen({
     const p = providers.find((x) => x.id === pid);
     if (!p || lists[pid]) return;
     void (async () => {
-      let out: Fetched[] | null = null;
-      const base = modelsEndpoint(p);
-      if (base) {
-        const headers: Record<string, string> = {};
-        if (p.apiKey) headers.authorization = `Bearer ${p.apiKey}`;
-        try {
-          const r = await fetch(`${base}/models`, { headers, signal: AbortSignal.timeout(8000) });
-          if (r.ok) {
-            const seen = new Set<string>();
-            const arr: Fetched[] = [];
-            for (const m of modelItems(await r.json())) {
-              const id = modelItemId(m);
-              if (!id || seen.has(id)) continue;
-              seen.add(id);
-              const nm = typeof m?.name === "string" ? m.name.trim() : "";
-              arr.push({ id, label: nm && nm !== id ? nm : undefined });
-            }
-            out = arr;
-          }
-        } catch {}
-      }
+      // null = the provider refused /models (or was unreachable): remembered in failed, so the
+      // screen says so instead of showing an empty catalog as "this provider has no models"
+      const out = await fetchModelRows(p);
       if (!on) return;
       setLists((l) => ({ ...l, [pid]: out ?? [] }));
       if (!out) setFailed((f) => ({ ...f, [pid]: true }));

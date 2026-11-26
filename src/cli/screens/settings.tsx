@@ -2,7 +2,7 @@
 .  Please preserve the attribution   .
 .      github.com/anissimov12       */
 
-/* src/cli/screens/settings.tsx (permission modes, privacy flags, 1M suffix, max context, numerics) */
+/* src/cli/screens/settings.tsx (permission modes, privacy flags, attribution watermarks, 1M suffix, max context, numerics) */
 
 import { useState } from "react";
 import { Box, Text, useInput } from "ink";
@@ -31,6 +31,8 @@ export function Settings({
   onMaxContext,
   onHideLogin,
   onSuffix1m,
+  attrOff,
+  onAttribution,
   onBack,
 }: {
   env: Env;
@@ -43,6 +45,8 @@ export function Settings({
   onMaxContext: (text: string) => void;
   onHideLogin: () => void;
   onSuffix1m: () => void;
+  attrOff: boolean;
+  onAttribution: () => void;
   onBack: () => void;
 }) {
   const [editing, setEditing] = useState<string | null>(null);
@@ -93,13 +97,20 @@ export function Settings({
         label: s.label,
         flag: on,
         value: s.off && router.systemPrompt.enabled ? (
-          <Text dimColor>not needed - the hook replaces the system prompt</Text>
+          <Text dimColor>Claude Code's own watermarks</Text>
         ) : undefined,
         onSelect: toggle,
         onLeft: toggle,
         onRight: toggle,
       };
     }),
+    {
+      label: "Disable Claude attribution",
+      flag: attrOff,
+      onSelect: onAttribution,
+      onLeft: onAttribution,
+      onRight: onAttribution,
+    },
     {
       label: "Hide “Not logged in” notice",
       flag: router.hideLogin,
@@ -109,7 +120,6 @@ export function Settings({
     },
     {
       label: "1M suffix in /model",
-      badge: "(BETA)",
       flag: router.suffix1m,
       onSelect: onSuffix1m,
       onLeft: onSuffix1m,

@@ -6,7 +6,7 @@ export const toolName = (t: any) => str(t?.name ?? t?.type).trim();
 /**
  * Anthropic server-side search tool (`web_search_20250305`, name "web_search") of Claude Code's
  * nested WebSearch call. It is not a tool the model can be given or denied, so it never belongs
- * in the catalog or the "Claude Tools Enable" list (the real tool there is "WebSearch").
+ * in the catalog or the "Claude Tools Hooker" list (the real tool there is "WebSearch").
  */
 export const isServerSearchTool = (name: string, t?: any) =>
   name === "web_search" || /^web_search/i.test(str(t?.type));

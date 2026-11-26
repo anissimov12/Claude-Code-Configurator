@@ -22,7 +22,6 @@ import {
   SEARCH_KINDS,
   startRouter,
   stopRouter,
-  SYSTEM_LOG_FILE,
   type RouterConfig,
   type RouterModels,
   type RouterProvider,
@@ -51,7 +50,7 @@ interface Preset {
 const PRESETS: Preset[] = [
   { name: "OpenAI", baseUrl: "https://api.openai.com/v1" },
   { name: "OpenRouter", baseUrl: "https://openrouter.ai/api/v1" },
-  { name: "DeepSeek", baseUrl: "https://api.deepseek.com/v1", model: "deepseek-chat", maxTokens: "8192" },
+  { name: "DeepSeek", baseUrl: "https://api.deepseek.com/v1" },
   { name: "Groq", baseUrl: "https://api.groq.com/openai/v1" },
   { name: "Together", baseUrl: "https://api.together.xyz/v1" },
   { name: "Mistral", baseUrl: "https://api.mistral.ai/v1" },
@@ -258,17 +257,6 @@ export function RouterScreen({
     const scaleUsage = !router.scaleUsage;
     if (setRouter({ ...router, scaleUsage }))
       notify(true, `Scale usage to context window: ${scaleUsage ? "on" : "off"} - applies immediately`);
-  };
-
-  const toggleSysLog = () => {
-    const logSystemPrompts = !router.logSystemPrompts;
-    if (setRouter({ ...router, logSystemPrompts }))
-      notify(
-        true,
-        logSystemPrompts
-          ? `Log system prompts: on - ${SYSTEM_LOG_FILE} (applies immediately)`
-          : "Log system prompts: off - applies immediately",
-      );
   };
 
   /* WebSearch hook: search provider form */
@@ -480,6 +468,9 @@ export function RouterScreen({
         router={router}
         setRouter={setRouter}
         notify={notify}
+        editPort={editPort}
+        setEditPort={setEditPort}
+        applyPort={applyPort}
         onBack={() => setSub({ n: "home" })}
       />
     );
@@ -613,13 +604,6 @@ export function RouterScreen({
         onRight: toggleAuto,
       },
       {
-        label: "Log system prompts",
-        flag: router.logSystemPrompts,
-        onSelect: toggleSysLog,
-        onLeft: toggleSysLog,
-        onRight: toggleSysLog,
-      },
-      {
         label: "Scale usage to context",
         flag: router.scaleUsage,
         onSelect: toggleScale,
@@ -627,13 +611,13 @@ export function RouterScreen({
         onRight: toggleScale,
       },
       {
-        label: "System Prompt Hook",
+        label: "System Prompt Replacer",
         badge: "(NEW)",
         value: <Text dimColor>{spSummary(router)}</Text>,
         onSelect: () => setSub({ n: "sp" }),
       },
       {
-        label: "Claude Tools Enable",
+        label: "Claude Tools Hooker",
         badge: "(BETA)",
         value: router.disabledTools.length ? (
           <Text>{router.disabledTools.length} off</Text>

@@ -70,25 +70,45 @@ export const modelItemId = (m: any) =>
     .replace(/^models\//, "")
     .trim();
 
-/** every model the provider offers; empty when it does not answer /models */
-export async function fetchModelList(p: RouterProvider): Promise<string[]> {
+/**
+ * Every model the provider offers (ID + pretty name when it gives one). null means the
+ * provider refused or did not answer: an empty [] means it answered with nothing loaded.
+ * The two are different states - a UI must not hide a provider that refused.
+ * One retry: hosted providers (OpenRouter in particular) answer a first knock with a 403
+ * bot-check or a 5xx now and then; without the retry that reads as "this provider has no
+ * models" and its rows never load.
+ */
+export async function fetchModelRows(p: RouterProvider): Promise<{ id: string; label?: string }[] | null> {
   const base = modelsEndpoint(p);
-  if (!base) return [];
+  if (!base) return null;
   const headers: Record<string, string> = {};
   if (p.apiKey) headers.authorization = `Bearer ${p.apiKey}`;
-  try {
-    const r = await fetch(`${base}/models`, { headers, signal: AbortSignal.timeout(8000) });
-    if (!r.ok) return [];
-    const items = modelItems(await r.json());
-    const out: string[] = [];
-    for (const m of items) {
-      const id = modelItemId(m);
-      if (id && !out.includes(id)) out.push(id);
+  const once = async (): Promise<{ id: string; label?: string }[] | null> => {
+    try {
+      // big catalogs (OpenRouter lists hundreds of models) do not fit into 8 s on a slow link
+      const r = await fetch(`${base}/models`, { headers, signal: AbortSignal.timeout(15_000) });
+      if (!r.ok) return null;
+      const out: { id: string; label?: string }[] = [];
+      for (const m of modelItems(await r.json())) {
+        const id = modelItemId(m);
+        if (!id || out.some((x) => x.id === id)) continue;
+        const nm = typeof m?.name === "string" ? m.name.trim() : "";
+        out.push({ id, label: nm && nm !== id ? nm : undefined });
+      }
+      return out;
+    } catch {
+      return null;
     }
-    return out;
-  } catch {
-    return [];
-  }
+  };
+  const first = await once();
+  if (first) return first;
+  await new Promise((r) => setTimeout(r, 500));
+  return await once();
+}
+
+/** every model ID the provider offers; empty when it does not answer /models */
+export async function fetchModelList(p: RouterProvider): Promise<string[]> {
+  return (await fetchModelRows(p))?.map((m) => m.id) ?? [];
 }
 
 /** Asks the provider for the model's context window. 0 = it does not say. */
@@ -115,7 +135,10 @@ export async function fetchContextWindow(p: RouterProvider, model: string): Prom
   );
   let n = pickNumber(hit);
   if (n) return n;
-  n = pickNumber(await get(`${base}/models/${encodeURI(model)}`));
+  // encodeURIComponent, not encodeURI: provider IDs carry slashes (OpenRouter
+  // "deepseek/deepseek-chat"), and encodeURI leaves them - the probe would address a path
+  // segment that does not exist and every such model would report no window
+  n = pickNumber(await get(`${base}/models/${encodeURIComponent(model)}`));
   if (n) return n;
   if (isLocalUrl(base)) {
     let origin = "";
@@ -123,7 +146,7 @@ export async function fetchContextWindow(p: RouterProvider, model: string): Prom
       origin = new URL(base).origin;
     } catch {}
     if (origin) {
-      n = pickNumber(await get(`${origin}/api/v0/models/${encodeURI(model)}`)); // LM Studio
+      n = pickNumber(await get(`${origin}/api/v0/models/${encodeURIComponent(model)}`)); // LM Studio
       if (n) return n;
       try {
         const r = await fetch(`${origin}/api/show`, { // Ollama

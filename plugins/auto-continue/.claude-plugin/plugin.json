@@ -1,6 +1,7 @@
 {
   "name": "auto-continue",
-  "version": "0.1.0",
+  "version": "0.1.6",
   "description": "At the end of every generation, checks the agent's last answer: if it ends with -IM_END- the agent is done and stops, otherwise the plugin sends it back to finish the task. Toggle with /autocontinue (on/off/toggle).",
-  "author": { "name": "myryafka", "email": "github.com/anissimov12" }
+  "author": { "name": "myryafka", "email": "github.com/anissimov12" },
+  "types": "./types/index.d.ts"
 }

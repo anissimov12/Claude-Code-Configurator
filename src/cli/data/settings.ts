@@ -16,10 +16,12 @@ export const BOOL_SETTINGS: { key: string; label: string; off?: string; privacy?
   { key: "DISABLE_ERROR_REPORTING", label: "Disable error reporting", privacy: true },
   { key: "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", label: "Disable non-essential traffic", privacy: true },
   { key: "CLAUDE_CODE_ATTRIBUTION_HEADER", label: "Disable attribution header", off: "0", privacy: true },
+  { key: "DISABLE_GROWTHBOOK", label: "Disable GrowthBook (feature flags)", privacy: true },
+  { key: "CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY", label: "Disable feedback survey", privacy: true },
   { key: "DISABLE_AUTOUPDATER", label: "Disable auto-updater" }
 ];
-/* what "Privacy: disable everything" covers: the classic trio plus the attribution header
- * (an off-style flag - writing "0" is what disables it) */
+/* what "Privacy: disable everything" covers: the classic trio, the attribution header
+ * (an off-style flag - writing "0" is what disables it), GrowthBook and the feedback survey */
 export const PRIVACY_FLAGS = BOOL_SETTINGS.filter((s) => s.privacy);
 
 export const NUM_SETTINGS = [

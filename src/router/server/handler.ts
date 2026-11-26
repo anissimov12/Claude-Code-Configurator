@@ -46,6 +46,22 @@ export function extractError(text: string): string {
 export const estimateTokens = (body: AnyObj) =>
   Math.ceil(JSON.stringify([body.system ?? "", body.messages ?? [], body.tools ?? []]).length / 4);
 
+/**
+ * An errorResponse that also lands in router.log: a refusal that never reached a provider used
+ * to leave no trace, so a broken client (Claude Desktop with a stale fake ID, a wrong token)
+ * looked like "the router just does not answer". Consecutive identical refusals are logged once
+ * - a client polling every second must not bury the log.
+ */
+let lastRefused = "";
+let dupV1Logged = false; // see the /v1/v1 normalization in handleRequest
+export function refuse(status: number, message: string): Response {
+  if (message !== lastRefused) {
+    lastRefused = message;
+    log(`REFUSED ${status} | ${message}`);
+  }
+  return errorResponse(status, message);
+}
+
 export function upstreamEndpoint(p: RouterProvider): string {
   const base = p.baseUrl.trim().replace(/\/+$/, "");
   return /\/chat\/completions$/i.test(base) ? base : `${base}/chat/completions`;
@@ -89,11 +105,11 @@ export async function handleMessages(req: Request, cfg: RouterConfig): Promise<R
   }
 
   const target = resolveTarget(cfg, incoming, getLastProvider());
-  if (target && "error" in target) return errorResponse(400, target.error);
-  if (!target) return errorResponse(400, "Router has no providers - add one in claude-config");
+  if (target && "error" in target) return refuse(400, target.error);
+  if (!target) return refuse(400, "Router has no providers - add one in claude-config");
   const { provider, model } = target;
-  if (!provider.baseUrl) return errorResponse(400, `Provider "${provider.name}" has no Base URL`);
-  if (!model) return errorResponse(400, `Provider "${provider.name}" has no models configured`);
+  if (!provider.baseUrl) return refuse(400, `Provider "${provider.name}" has no Base URL`);
+  if (!model) return refuse(400, `Provider "${provider.name}" has no models configured`);
 
   // the provider follows the chosen model; background (alias) calls stay with it
   if (target.explicit) setLastProvider(provider.id);
@@ -207,7 +223,18 @@ export async function handleRequest(
   cfg: RouterConfig = currentConfig(),
 ): Promise<Response> {
   const url = new URL(req.url);
-  const path = url.pathname.replace(/\/+$/, "") || "/";
+  let path = url.pathname.replace(/\/+$/, "") || "/";
+  /* Claude Code Desktop appends "/v1/messages" to its Gateway base URL itself. Writing the base
+   * URL as "http://127.0.0.1:3456/v1" therefore lands the request on /v1/v1/messages, and the
+   * answer - any 404 - is what the app reports as "the selected model may not exist". Accepted
+   * (logged once) instead of refused: the URL is the one thing the setup makes the user type. */
+  while (/^\/v1\/v1(\/|$)/i.test(path)) {
+    if (!dupV1Logged) {
+      dupV1Logged = true;
+      log(`path ${path} - the Gateway base URL must not end with /v1`);
+    }
+    path = path.slice(3);
+  }
 
   if (req.method === "GET" && path === "/health")
     return Response.json({ ok: true, app: APP_ID, port: cfg.port, pid: process.pid });
@@ -216,7 +243,9 @@ export async function handleRequest(
     req.headers.get("x-api-key") ??
     req.headers.get("authorization")?.replace(/^Bearer\s+/i, "") ??
     "";
-  if (given !== cfg.token) return errorResponse(401, "Invalid router token");
+  // a wrong key used to be invisible in the log: Claude Desktop with a mistyped gateway key
+  // just "did not work". The path rides along - it says which client and which route knocked.
+  if (given !== cfg.token) return refuse(401, `Invalid router token (${req.method} ${path})`);
 
   if (req.method === "POST" && path === "/__shutdown") {
     setTimeout(() => process.exit(0), 100);
@@ -227,11 +256,15 @@ export async function handleRequest(
     const ids = new Map<string, number>();
     for (const p of cfg.providers)
       for (const m of modelNames(p)) ids.set(`${p.id},${m}`, capWindow(knownContext(p, m), cfg));
-    // the fake IDs of the Claude Desktop Router: Claude Code Desktop only knows "claude-..." names
+    // the fake IDs of the Claude Desktop Router: Claude Code Desktop only knows "claude-..."
+    // names. The IDs a row carried before its pair was edited are listed too - Desktop keeps
+    // them in its model list, and GET /v1/models is where it refreshes that list.
     if (cfg.desktop.enabled)
       for (const a of cfg.desktop.aliases) {
         const p = cfg.providers.find((x) => x.id === a.provider);
-        if (p) ids.set(a.id, capWindow(knownContext(p, a.model), cfg));
+        if (!p) continue;
+        for (const id of [a.id, ...(a.ids ?? [])])
+          ids.set(id, capWindow(knownContext(p, a.model), cfg));
       }
     const data = [...ids].map(([id, n]) => ({
       type: "model",
@@ -297,5 +330,5 @@ export async function handleRequest(
 
   if (req.method === "POST" && path === "/v1/messages") return handleMessages(req, cfg);
 
-  return errorResponse(404, `Unknown route: ${req.method} ${path}`);
+  return refuse(404, `Unknown route: ${req.method} ${path}`);
 }

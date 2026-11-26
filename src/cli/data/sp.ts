@@ -56,8 +56,10 @@ export const promptToSend = (r: RouterConfig) =>
 /** what "Edit System Prompt" opens with: the saved prompt first, else the default text */
 export const editorSeed = (r: RouterConfig) => r.systemPrompt.custom || defaultPrompt();
 
-/* the editor holds one string per line */
-export const toLines = (text: string): string[] => text.replace(/\r\n/g, "\n").split("\n");
+/* the editor holds one string per line; any \r (CRLF or a lone Mac-style one) becomes \n, so no
+ * raw \r can ever reach the terminal - it would move the cursor back to column 0 and let the
+ * next rendered row overwrite the previous one (lines vanish or glue together) */
+export const toLines = (text: string): string[] => text.replace(/\r\n?/g, "\n").split("\n");
 export const fromLines = (lines: string[]): string => lines.join("\n");
 
 /** the stats above the editor: ~tok, chars, lines */

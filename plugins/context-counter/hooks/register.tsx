@@ -12,6 +12,11 @@ const fmt = (n: number) =>
 const usageAtom = atom({ plugin: 'context-counter', key: 'usage' } as const, null)
 const tailValue = derive([usageAtom], (u) =>
   u === null ? null : `(${fmt(u.used)}/${fmt(u.window)})`)
+// The footer's label of the same figure: the desktop's mode line joins bare words
+// (`focus`, `memory paused`) with ` & `, so there the counter is one named label, not
+// the terminal's parenthesised tail.
+const modeValue = derive([usageAtom], (u) =>
+  u === null ? null : `context ${fmt(u.used)}/${fmt(u.window)}`)
 
 const MAX = 100_000
 const est = (chars: number) => Math.ceil(chars / 4)
@@ -74,6 +79,15 @@ const ALIASES = ['sonnet', 'opus', 'fable', 'haiku'] as const
 const namesOf = (p: Provider): string[] => {
   const m = p.models ?? {}
   return [m.model, m.sonnet, m.opus, m.fable, m.haiku].filter((x): x is string => !!x)
+}
+
+const isBgCall = (c: RouterCfg | null, model: string): boolean => {
+  if (!c || !c.enabled) return false
+  const raw = model.trim().replace(/\[1m\]$/i, '')
+  const comma = raw.indexOf(',')
+  if (comma > 0) return raw.slice(comma + 1).trim().toLowerCase() === 'haiku'
+  const lower = raw.toLowerCase()
+  return lower === 'haiku' || (lower.startsWith('claude') && lower.includes('haiku'))
 }
 
 const targetOf = (c: RouterCfg | null, model: string): { p: Provider; name: string } | null => {
@@ -150,6 +164,10 @@ const kOf = (c: RouterCfg | null, model: string): number => {
   const cap = c.maxContext ?? 0
   const w = cap > 0 ? (raw > 0 ? Math.min(raw, cap) : cap) : raw
   if (w <= 0) return 1
+  // Our reading of the native window Claude Code assumed: the [1m] suffix in the
+  // name. A 1M arriving as the context-1m beta header (no suffix) reads 200k here -
+  // the /v1/context record carries the scale the router really applied and wins
+  // over this (turn.step takes curK off it), so this is the no-record fallback.
   const native = /\[1m\]\s*$/i.test(model) ? 1_000_000 : 200_000
   return native / w
 }
@@ -278,8 +296,16 @@ export const register: Register = (on) => {
         // tool schemas, memory files, skills, messages — the true fill, not
         // just what the transcript holds. `summary` computes it locally, on
         // Claude Code's scale.
+        //
+        // It never rode the router's scale (it is not an API figure), so it is
+        // not divided back by k: dividing it is what put a 393216-window model's
+        // fresh session at 412k of 393k (k = 200000/393216 = 0.509, and
+        // totalTokens/0.509 inflates the seed past the window it prices).
+        // Claude-tokenizer units become the provider's real tokens through the
+        // learned chars→tokens factor (1 until a step teaches it) — the same
+        // conversion the transcript seed and the streaming estimates ride.
         const bd = known.context.breakdown
-        base = Math.round(bd.totalTokens / curK)
+        base = Math.round(bd.totalTokens * curRin)
         // The router replaces the system prompt with its own text, so the engine's
         // System prompt category prices a prompt the provider never sees. Swap it for
         // our estimate of the router's text, in real units — Lean is covered too:
@@ -289,7 +315,7 @@ export const register: Register = (on) => {
         const spCustom = (sp?.custom ?? '').trim()
         if (c0 && c0.enabled && sp?.enabled && spCustom) {
           const sysRow = bd.categories.find((r) => /system prompt/i.test(r.name) && r.kind === 'used')
-          base = Math.round((bd.totalTokens - (sysRow?.tokens ?? 0)) / curK) + Math.round(est(spCustom.length) * curRin)
+          base = Math.round((bd.totalTokens - (sysRow?.tokens ?? 0)) * curRin) + Math.round(est(spCustom.length) * curRin)
         }
         // A fresh session has sent nothing: the breakdown prices Claude Code's own
         // prompt and tool schemas against a context the model does not hold yet, and
@@ -365,6 +391,22 @@ export const register: Register = (on) => {
       }
       return
     }
+    const c = await loadRouter($)
+    // A background haiku call (title generation, WebSearch's summarizer) is a step
+    // naming the provider's designated background row: `provider,haiku` binding, a
+    // bare `haiku` alias, a claude-haiku id - all of them the router folds onto the
+    // provider's `haiku` model. Its request is a standalone prompt: its fill is its
+    // own, never the main thread's context, and its record on the router's one slot
+    // is not the main window's fill. Snapping base to it made the meter blink down
+    // to the haiku call's figure mid-turn. A session whose MAIN model is bound to
+    // that row pays the other side of this tradeoff: its steps ride the
+    // pass-through too, so its counter stands at the last main-loop figure.
+    if (isBgCall(c, e.model)) {
+      for await (const chunk of next(e)) {
+        yield chunk
+      }
+      return
+    }
     // The engine's figures and our own char/4 estimates drift against what
     // the provider is actually sent when a router (C:\claude-scli) sits under
     // the session: it replaces the system prompt with a shorter one, filters
@@ -379,7 +421,6 @@ export const register: Register = (on) => {
     // our char/4 estimates already count real tokens. No router: k = 1 and
     // nothing changes — the old behavior.
     lastModel = e.model
-    const c = await loadRouter($)
     curK = kOf(c, e.model)
     const rw = realWin(c, e.model)
     if (rw > 0) win = rw
@@ -407,6 +448,10 @@ export const register: Register = (on) => {
           seenAt = s.at
           seenSeq = s.seq
           if (s.window > 0) win = s.window
+          // The router's own scale for this request wins over kOf's reading of the
+          // name: 1M arriving as the context-1m beta header carries no [1m] suffix,
+          // where kOf would price 200k native and put every divided figure 5x off.
+          if (s.scale > 0) curK = s.scale
           base = s.usage
             ? s.usage.input_tokens + s.usage.output_tokens
             : s.estimate // the router publishes it calibrated to its own tokenizer, so it is real units as-is
@@ -492,6 +537,28 @@ export const register: Register = (on) => {
     }
 
     return next(e)
+  })
+
+  // The desktop app draws no `tail` on the hint line (the terminal keeps it alone), so
+  // there the counter rides the footer's mode labels instead — `SessionMode` is raised
+  // on terminal and desktop, and the terminal already has its tail, so only desktop
+  // takes the label. A rewrite of `modes` carries every label the engine drew.
+  on('ui.render', { component: 'SessionMode' }, async ($, e, next) => {
+    if (e.surface !== 'desktop') {
+      return next(e)
+    }
+
+    const label = await read($, modeValue)
+    if (label === null) {
+      return next(e)
+    }
+
+    const modes = e.props as { modes: readonly string[] }
+    if (modes.modes.includes(label)) {
+      return next(e)
+    }
+
+    return next({ ...e, props: { ...e.props, modes: [...modes.modes, label] } })
   })
 
   on('ui.render', { component: 'PromptHint' }, async ($, e, next) => {

@@ -10,7 +10,9 @@ import { Box, Text, useApp } from "ink";
 import {
   APP_VERSION,
   CONFIG_PATH,
+  isAttributionOff,
   saveConfig,
+  withAttribution,
   withEnv,
   withLoginHelper,
   withPermissions,
@@ -225,6 +227,13 @@ export function App({ initial, routerInitial }: { initial: Json; routerInitial?:
       go({ name: "settings" });
   };
 
+  // settings.json top-level "attribution": "" / "" / false drop the Claude Code watermarks
+  const toggleAttribution = () => {
+    const on = isAttributionOff(cfg);
+    if (commit(withAttribution(cfg, !on), `Claude attribution: ${on ? "restored" : "watermarks disabled"}`))
+      go({ name: "settings" });
+  };
+
   // Extra (plugins): install / on-off / delete through `claude plugin ... --json`. Claude Code
   // owns the settings.json keys (extraKnownMarketplaces, enabledPlugins) — ccfg only shells out,
   // so its atomic saves never touch them. Every change lands at the next Claude Code start.
@@ -426,6 +435,8 @@ export function App({ initial, routerInitial }: { initial: Json; routerInitial?:
         onAutoMode={toggleAutoMode}
         onMaxContext={setMaxContext}
         onHideLogin={toggleHideLogin}
+        attrOff={isAttributionOff(cfg)}
+        onAttribution={toggleAttribution}
         onSuffix1m={toggleSuffix1m}
         onBack={home}
       />

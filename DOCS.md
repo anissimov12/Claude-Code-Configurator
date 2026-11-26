@@ -18,7 +18,7 @@ connect Claude Code Desktop to the local router.
 4. [`⇉ Connection` — direct provider (no router)](#4--connection--direct-provider-no-router)
 5. [`⇄ Router` — every item explained](#5--router--every-item-explained)
 6. [`≅ Models (/models)` — the model list](#6--models-models--the-model-list)
-7. [Claude Tools Enable (BETA)](#7-claude-tools-enable-beta)
+7. [Claude Tools Hooker (BETA)](#7-claude-tools-hooker-beta)
 8. [WebSearch Hook](#8-websearch-hook)
 9. [Scale usage and context window](#9-scale-usage-and-context-window)
 10. [Claude Desktop Router (BETA)](#10-claude-desktop-router-beta)
@@ -81,7 +81,7 @@ Everything lives in `~/.claude-config/` (except `settings.json` itself, which st
 | `~/.claude/settings.json` | Claude Code settings — **this is what the TUI edits** | A `.bak` copy of the previous state is kept next to it |
 | `~/.claude-config/router.json` | Router config: port, token, providers, webSearch, disabledTools, desktop, systemPrompt, `lastSeenSystemPrompt`, **backup** | Written `0600` (it holds API keys) |
 | `~/.claude-config/router.log` | Router journal: every request, model, context, timings | Above 1 MB the previous file becomes `router.log.old` |
-| `~/.claude-config/system-prompts.log` | The **full** system prompt and tool definitions of every request | Only when `Router → Log system prompts` is on. Above 20 MB → `.old` |
+| `~/.claude-config/system-prompts.log` | The **full** system prompt and tool definitions of every request | Only when `Claude Tools Hooker → Log system prompts` is on. Above 20 MB → `.old` |
 | `~/.claude-config/tools-catalog.json` | Every tool Claude Code has ever announced | Filled automatically from live requests |
 | `~/.claude-config/router.pid` | PID of the running router process | Backup way to stop it |
 | `~/.claude-config/router.active` | id of the provider the **last chosen** `/model` model belongs to | Decides where background calls (e.g. haiku) go |
@@ -94,7 +94,7 @@ to `settings.json` and `router.json`.
 
 The Lean prompt and the starting text of "Edit System Prompt" ship embedded in `src/config.ts`
 (what the compiled binary uses); running from source also picks up the author's copies in the
-project root when they are there — see §5.5.
+project root when they are there — see §5.4.
 
 ---
 
@@ -200,24 +200,13 @@ a flash). On Linux/macOS the item does nothing (support is planned). This row is
 state, re-installs when the choice comes back on). Changing the port re-writes the launcher so
 autostart starts the router on the new port.
 
-### 5.3 `Log system prompts`
-
-Writes the **full** system prompt and every tool definition of each request into
-`system-prompts.log`. The file can grow fast (rotates at 20 MB). Needed for:
-
-- the tools catalog import (`Claude Tools Enable → Import from system-prompts.log`);
-- debugging: you see exactly what goes upstream.
-
-> The system prompt may contain pieces of your context and file contents — the file is
-> sensitive, don't post it online.
-
-### 5.4 `Scale usage to context`
+### 5.3 `Scale usage to context`
 
 See [§9](#9-scale-usage-and-context-window). In short: the router reports token counts
 **relative to the model's real window** instead of Claude Code's hardcoded 200k, so the context
 bar and auto-compact land at the right moments.
 
-### 5.5 `System Prompt Hook` (NEW) — replacing Claude Code's prompt
+### 5.4 `System Prompt Replacer` (NEW) — replacing Claude Code's prompt
 
 Claude Code sends a huge system prompt (~25–30k tokens) on **every** request. The router can
 **replace it with ours**. The saving happens per request: the provider receives a mountain of
@@ -266,19 +255,19 @@ It applies **immediately** (hot reload), no Claude Code restart needed.
 > The `~tok` number and the `sending:` summary on the screen always reflect what the router
 > actually sends right now.
 
-### 5.6 `Claude Tools Enable` (BETA)
+### 5.5 `Claude Tools Hooker` (BETA)
 
-See [§7](#7-claude-tools-enable-beta).
+See [§7](#7-claude-tools-hooker-beta).
 
-### 5.7 `Claude Desktop Router` (BETA)
+### 5.6 `Claude Desktop Router` (BETA)
 
 See [§10](#10-claude-desktop-router-beta).
 
-### 5.8 `WebSearch Hook`
+### 5.7 `WebSearch Hook`
 
 See [§8](#8-websearch-hook).
 
-### 5.9 `Providers`
+### 5.8 `Providers`
 
 The list of the router's OpenAI-compatible providers. Templates: OpenAI, OpenRouter, DeepSeek,
 Groq, Together, Mistral, Gemini, Ollama (local), LM Studio (local), Custom.
@@ -307,12 +296,12 @@ and go upstream as-is.
 > OpenAI `o*`/`gpt-5*` models the router sends no custom sampling at all (reasoning models
 > reject it).
 
-### 5.10 `Port`
+### 5.9 `Port`
 
 Port `1024–65535`. Changing it while the router is on: the old process stops, the new one starts,
 `settings.json` is rewritten. **Restart Claude Code afterwards.**
 
-### 5.11 `Logs`
+### 5.10 `Logs`
 
 The last lines of `router.log`. A line looks like:
 
@@ -374,7 +363,7 @@ follows the chosen model.
 
 ---
 
-## 7. `Claude Tools Enable` (BETA)
+## 7. `Claude Tools Hooker` (BETA)
 
 Tools are what Claude Code announces to the provider. Here you can switch them off: **a disabled
 tool is never sent**, and the model physically cannot call it (unlike "forbid it in the prompt").
@@ -390,6 +379,13 @@ tool is never sent**, and the model physically cannot call it (unlike "forbid it
 - **`Import from system-prompts.log`** — takes tool definitions from the system-prompt log.
   Useful when the catalog is still empty (you want to fill it before the first request). Needs
   `Log system prompts` on and at least one request through the router.
+- **`Log system prompts`** — the switch that writes the **full** system prompt and every tool
+  definition of each request into `system-prompts.log` (it lives on **this** screen, next to the
+  import that reads it). The file can grow fast (rotates at 20 MB). It is what the import above
+  consumes, and it is how you see exactly what goes upstream.
+
+  > The system prompt may contain pieces of your context and file contents — the file is
+  > sensitive, don't post it online.
 
 The list is split into two sections:
 
@@ -435,7 +431,7 @@ Tavily · Brave Search · Serper (Google) · Exa · SearXNG (self-hosted, needs 
 - The answer comes in Anthropic's native format (`server_tool_use` + `web_search_tool_result`),
   so Claude Code shows it like an ordinary search result.
 - The `WebSearch` tool **must stay enabled** in Claude Code. If you applied `Lean preset` and it
-  turned `WebSearch` off — turn it back on in `Claude Tools Enable`.
+  turned `WebSearch` off — turn it back on in `Claude Tools Hooker`.
 
 ---
 
@@ -497,7 +493,12 @@ an ID, the router resolves it back to the real provider and model.
 - The hash is **stable**: the same pair always gives the same ID — write it once, reuse it.
 - A fake ID does **not** move Claude Code's active provider: Desktop and CLI are two different
   clients.
-- If the mode is off or the ID is unknown, the router answers a **clear error** instead of
+- A fake ID that cannot be used (mode off, unknown, provider gone) answers a **clear error** —
+  with the mode off too. A stale `claude-<hash>` entry left in Desktop's model list never
+  silently rides the default model of another provider, and every refusal lands in `router.log`
+  as a `REFUSED …` line (consecutive identical ones are logged once).
+- Editing a row's provider/model re-hashes its ID; the **old IDs keep resolving** to the new
+  pair (`ids` in `router.json`'s alias row), so Claude Desktop's saved model list does not break.
   silently sending the request to a default model.
 
 ### The `Router → Claude Desktop Router` screen
@@ -508,7 +509,8 @@ an ID, the router resolves it back to the real provider and model.
 | `claude-xxxxxxxxxxxx` | a fake-ID row; on the right — `provider · model`. `Enter`/`←`/`→` on a row = **delete** |
 | `⎘ Copy model ID` | copies the model ID **under the cursor** to the clipboard |
 | `⎘ Copy API Key` | copies the router token (`sk-router-…`) to the clipboard |
-| `+ Add model` | pick a model from the providers' model lists; `✎ Custom model ID…` = type one by hand |
+| `+ Add model` | pick a model from the providers' model lists — all providers are asked at once, each list lands when it arrives; a provider that does not answer `/models` stays listed and offers its custom-ID row instead of vanishing. `✎ Custom model ID…` = type one by hand |
+| `⎘ Copy Gateway URL` | copies `http://127.0.0.1:<port>` — exactly what goes into Desktop's **Gateway base URL** field. `→` on this row edits the port here (the same editor as `Router → Port`, one restart path) |
 
 The router token is only shown masked in the config, so for Desktop's "Gateway API key" field
 there is a separate copy button.
@@ -544,16 +546,22 @@ The full path: from installing the app to picking a model.
 | Field | Value |
 | --- | --- |
 | `Credential kind` | **Static Api Key** |
-| `Gateway base URL` | `http://127.0.0.1:3456` |
+| `Gateway base URL` | `http://127.0.0.1:3456` — **without `/v1`** |
 | `Gateway API key` | `sk-router-…` — the token from `router.json` |
 | `Gateway auth scheme` | **bearer** |
 
-**Where to get the token:** in `ccfg` → `⇄ Router` → **Claude Desktop Router** → `⎘ Copy API Key`.
-The token lives in `~/.claude-config/router.json` (`token` field) and is generated automatically
-on the router's first run.
+**Where to get the URL and the token:** in `ccfg` → `⇄ Router` → **Claude Desktop Router** →
+`⎘ Copy Gateway URL` and `⎘ Copy API Key`. The token lives in `~/.claude-config/router.json`
+(`token` field) and is generated automatically on the router's first run.
 
-> `3456` is the default port. If you changed it in `Router → Port`, put your own there
-> (`http://127.0.0.1:<your port>`).
+> `3456` is the default port. Change it on this same screen (`→` on the URL row) or in
+> `Router → Port` — the router restarts and Claude Code must be restarted after a port change.
+
+> **Do not write `/v1` at the end of the base URL.** The app appends `/v1/messages` itself; a
+> typed `/v1` makes the request land on `/v1/v1/messages`, and Desktop reports that as
+> *"There's an issue with the selected model … It may not exist or you may not have access to
+> it."* The router now also accepts the doubled path (logged once as a hint) instead of
+> answering 404.
 
 ### Step 5. Add models
 
@@ -567,7 +575,7 @@ In the configuration window go to the **Models** tab and fill in each model:
 
 > **Model ID** is **not** the provider's real model ID. Write exactly the `claude-<hash>` ccfg
 > issued: the router resolves only those. For the pair `deepseek` + `deepseek-chat` it looks
-> like `claude-3f9a2c81d4be`.
+> like `claude-8c89812674b3`.
 
 ### Step 6. The rest of the settings
 
@@ -581,7 +589,7 @@ The setup works **the same for Code and for Cowork** — both modes go through t
 `ccfg` → `Router → Logs` should show lines like:
 
 ```
-claude-3f9a2c81d4be -> deepseek,deepseek-chat [ctx 64000 manual] (stream) 200 in 1840ms | …
+claude-8c89812674b3 -> deepseek,deepseek-chat [ctx 64000 manual] (stream) 200 in 1840ms | …
 ```
 
 ### Important
@@ -712,6 +720,30 @@ so a npm update that deletes the old folder cannot leave dead paths behind.
 > folder this build resolves and what the registry answers. Requires `claude` on PATH
 > (v2.1.318+ plugin CLI); without it the screen says so and offers nothing.
 
+### Where the plugins work
+
+**Claude Code CLI (terminal) is the surface these plugins are built and tested for** — both work
+there fully. **Claude Code Desktop** is supported too (its own test files: `desktop.test.tsx` in
+each plugin folder): the hooks run identically there, and the two places the drawing differs are
+covered — Desktop draws no `tail` on the hint line, so `context-counter` puts its numbers on the
+footer's mode labels there (the `SessionMode` line at the right of the prompt footer); Desktop
+*does* draw a transcript row from `$.ui.place`, so `auto-continue`'s verdict stays a row there and
+never becomes a toast.
+
+In the **Claude Code extension** (VS Code / JetBrains) Extra plugins are **BETA**, and only
+**auto-continue** is supported there: its check is a Stop hook, which fires the same way on the
+extension's surface (tested in `plugins/auto-continue/auto-continue.test.tsx`, a `vscode`
+session — the check blocks and releases exactly as on the terminal). The verdict row has no
+canvas there, so it lands as the notification-bar line (the toast's scrollback form).
+
+`context-counter` is the plugin that does **not** carry over to the extension: the extension draws
+neither the hint line's `tail` nor the footer mode labels, so there is nothing for it to draw on —
+installing it there is harmless and simply shows nothing.
+
+So: **terminal — both; Desktop — both; extension — auto-continue only, context-counter shows
+nothing.** Extra itself (install / on-off / delete) works from any machine — it drives Claude
+Code's own plugin registry, which every surface reads.
+
 ### Plugin: context-counter
 
 Shows the live context fill — **`(used/total)`** — at the end of the hint line under the prompt
@@ -727,9 +759,17 @@ input, in real token units (`12.5k/128k`).
   current model the same way the router does — `provider,model` binding, desktop fake IDs,
   bare Claude aliases → the active provider — so it follows your `/model` picks.
 - Without a router answer it falls back to its own `chars/4` estimate of the conversation plus
-  the window from `router.json` (manual values → probed, mirroring the router), scaled by ccfg's
-  k-factor. Mid-stream refresh ticks are gated at 1k tokens, so the number moves at a readable
-  pace.
+  the window from `router.json` (manual values → probed, mirroring the router). Estimates ride the
+  **learned chars→tokens factor** of the model (the same factor the router's own estimates ride,
+  taught by every completed request), and **API figures the router scaled are divided back by its
+  k** — the two units never mix: the engine's local breakdown is an estimate (it rides the factor),
+  the router-scaled usage numbers are the scaled ones (they ride k). Mid-stream refresh ticks are
+  gated at 1k tokens, so the number moves at a readable pace.
+- **While a generation streams** (the prefill line): the fill is the last snap's base plus the
+  streamed text/tool arguments estimated through the factor — a live estimate, not a provider
+  figure, so it lands near, not exactly, the server's number; the step's stop chunk (and a
+  `/v1/context` record, when one matches) snaps it exact. The same estimate covers the gap after a
+  tool result enters the next request's context.
 
 ### Plugin: auto-continue
 
@@ -739,14 +779,41 @@ A **Stop hook** that keeps the agent working until it declares the task finished
   very last token** (a code fence, quotes, or punctuation around it don't hide it) = the task is
   done, the stop stands. Without it, the plugin sends the agent back to finish — the check
   re-runs at the end of each next generation.
+- The re-prompt the plugin sends is **English on every surface** — one contract text for local and
+  cloud models alike, the way Claude Code's own tools and system prompt always read English.
+- **Every check draws its own chat row** — a ring of 3 slots: the checks of the current prompt stay
+  visible and the history never piles up (the fourth check rewrites the oldest slot). The row appears reading
+  `→ auto-continue validation (checking)` and flips to the verdict: `(done)` when the last answer
+  really ended with `-IM_END-`, `(continue)` when it did not and the agent was sent back to
+  finish; `(background)`, `(scheduled)` and `(cap)` for the pass-throughs. A blank row sits above each
+  verdict. The rows are display-only, **the prompt's own**: your next prompt clears them (the slots
+  draw empty) and the ring rewinds, so the check rows do not stack through the conversation.
+  **In the extension the chat row has no canvas** — the check
+  answers there as the notification-bar line (`→ auto-continue validation (done)`), the toast's
+  scrollback form.
+- **Compact notice while a check runs** — the status line under the prompt pins
+  `auto-continue: checking…` and clears at the verdict, on every surface (the terminal and the
+  extension alike); it needs no canvas, so it is the notice form that never fails to show.
+- **The continuation streams no thought text to the chat** — the step that answers the check prompt
+  streams its `thinking` pieces; auto-continue drops them from the stream, so what the person sees
+  live of the thought is its `Thought for Ns` row showing duration only (the engine's own bracket
+  items for the block ride on, and the row opens from them), while the stored block keeps the text
+  whole — ctrl+o shows it, as with `-IM_END-`.
+- **`-IM_END-` never shows in the chat**: the plugin strips the marker from the drawn reply the
+  way a thinking block is hidden. The stored message keeps it (ctrl+o shows the text as it was),
+  so the contract with the plugin survives while the marker stays invisible to the person.
 - `/autocontinue` controls the check: bare = toggle, also `on` / `off` / `toggle` / `help`.
 - The state lives in **`~/.claude-config/autocontinue.json`** (the plugin's own file, not
   router.json) — so it survives plugin reinstalls and reinstalls of ccfg. A fresh install is
   **on**.
 - Protections: one runaway prompt gets at most **30 continuations**, then the agent's natural
-  stop stands (the cap counts per prompt, not per session). A stop parked on in-flight
-  **background work** is passed through — continuing over it would kill the wake-up. Subagent
-  ends are left alone (the check runs on the main loop only).
+  stop stands. The cap counts the **person's** prompts only: the plugin's own re-prompt, background
+  task **notifications** and other injected meta prompts are not new work and never renew it — a
+  new prompt from the composer (or the SDK) does. A stop parked on in-flight **background work** is
+  passed through — continuing over it would kill the wake-up. A stop parked on **scheduled wakes**
+  (`/loop`, cron, a wakeup scheduled for later) is passed through too: the wake ends the session, a
+  generation spent now is not what was scheduled. Subagent ends are left alone (the check runs on
+  the main loop only).
 - Turning the check off (`/autocontinue off`) leaves the installed plugin in place; the row stays
   `installed · on` in Extra (the plugin is enabled; its own state says off). Delete it with `d`.
 
@@ -776,7 +843,7 @@ model finishes on its own and the check only bills you for the declaration.
 | Changing the provider in `⇉ Connection` | **Yes** |
 | Plugin install / on-off / delete in `✚ Extra` | **Yes** — a plugin's hooks load at the next Claude Code start |
 | The `/model` list | No — picked up on the next Claude Code launch |
-| `Max context`, `Scale usage`, `WebSearch Hook`, `Claude Tools Enable`, `System Prompt Hook` | **No** — applies to the next request |
+| `Max context`, `Scale usage`, `WebSearch Hook`, `Claude Tools Hooker`, `System Prompt Replacer` | **No** — applies to the next request |
 | Provider/model edits in the router | **No** — the router re-reads `router.json` on mtime change (hot reload) |
 
 ---
@@ -805,18 +872,18 @@ curl http://127.0.0.1:3456/health
 | Model silent / hangs | look at `Router → Logs`: the line shows the upstream status and, on an error, the provider's reply text |
 | `Router did not start` / `cannot listen on :3456 … EADDRINUSE` in `router.log` | another router process already holds the port — usually the npm-installed `ccfg` router, an old process, or autostart. Stop it there (or change the port), then turn the router on again |
 | Running from source with `npm run dev`, router never starts (crashes on start) | builds up to 0.3.34 re-spawned the router **without** the `--import tsx` flag (`ERR_UNKNOWN_FILE_EXTENSION ".tsx"`); fixed in 0.5.0 — the spawned router now inherits the TUI's loader flags. The wait for it to come up is 12 s (also since 0.5.0), so a slow cold start is no longer reported as a failure |
-| Claude Code plugins disappeared | `Ignore MCP` is on — turn it off in `Claude Tools Enable` |
+| Claude Code plugins disappeared | `Ignore MCP` is on — turn it off in `Claude Tools Hooker` |
 | `✚ Extra` says `no claude CLI` | `claude` is not on PATH (the plugin CLI needs v2.1.318+). Install/launch Claude Code once, then reopen Extra |
 | A plugin row reads `installed · from an older ccfg folder` | a npm update deleted the folder the registry points at. `Enter` on the row re-pins it to this ccfg's files, then restart Claude Code; `ccfg --plugins-probe` shows what the registry answers |
 | A plugin's hooks do nothing | Claude Code was not restarted — a plugin's hooks load at the next start only (see §14) |
 | context-counter shows nothing | the router is off, or the model does not go through it — the counter reads the router's `GET /v1/context` (§13) |
 | Model behaves strangely / not like Claude | check what actually goes upstream (§15, last part): a `System Prompt` replacement or a provider-specific prompt can change behaviour; `ToolSearch` disabled is also a common cause — see §7 |
-| Claude Code Desktop cannot connect | check: the router is running, `Claude Desktop Router` is on, Desktop has `http://127.0.0.1:3456` and the right `sk-router-…`, and its Model List holds the **fake** IDs |
+| Claude Code Desktop cannot connect | check: the router is running, `Claude Desktop Router` is on, Desktop has `http://127.0.0.1:3456` (**no `/v1` at the end**) and the right `sk-router-…`, and its Model List holds the **fake** IDs. The exact failure Desktop shows for a wrong URL/key/ID is "There's an issue with the selected model …" — every such refusal now appears in `router.log` as a `REFUSED …` line, and a `/v1/v1/...` request is served (with one hint line in the log) |
 | Windows: the router did not come up after a reboot | check `Router → Autostart` (it should be on) and that `autostart.vbs` was not deleted |
 
 ### Where to see what really goes to the provider
 
-Turn on `Router → Log system prompts` and open `~/.claude-config/system-prompts.log` — there you
+Turn on `Router → Claude Tools Hooker → Log system prompts` and open `~/.claude-config/system-prompts.log` — there you
 see the system prompt, the tool list and all request parameters. This is the fastest way to
 understand why a model behaves differently than expected.
 
@@ -835,7 +902,7 @@ understand why a model behaves differently than expected.
   (or, on strict gateways, may reject the request).
 - **Third-party models with Claude Code's instructions** — Claude Code expects Claude; on
   GPT/DeepSeek/GLM behaviour can differ (tool format, answer length). Replacing the system
-  prompt (§5.5) amplifies this: the replaced prompt must fit the provider you route to.
+  prompt (§5.4) amplifies this: the replaced prompt must fit the provider you route to.
 - **Autostart is Windows-only** for now. On Linux/macOS the item is inactive (planned).
 - **Claude Code version.** Tested on v2.1.242 – v2.1.318. Newer versions may change the
   `modelPicker` format or the tool list.
@@ -853,7 +920,7 @@ src/
 │  ├─ app.tsx               screen router, commit()/setRouter() — the only write paths
 │  ├─ data/                 providers · picker · router · settings · sp · plugins — logic without UI
 │  ├─ screens/              main · router · providers · form · picker · settings · tools ·
-│  │                         desktop · sp (System Prompt Hook + nano editor) · extra (plugins) ·
+│  │                         desktop · sp (System Prompt Replacer + nano editor) · extra (plugins) ·
 │  │                         modelfetch · changelog · view
 │  └─ ui/                   menu · form · terminal · badge · clipboard · util · focus
 └─ router/
@@ -899,7 +966,7 @@ Principles worth keeping:
 - `router.json` holds the provider **API keys**, the router token, and `lastSeenSystemPrompt`
   (the last system prompt Claude Code really sent) — the file is written `0600`. Don't commit it.
 - `system-prompts.log` can contain the system prompt, fragments of your context and file
-  contents. It is started **manually** (the `Log system prompts` switch) and is for debugging.
+  contents. It is started **manually** (`Claude Tools Hooker → Log system prompts`) and is for debugging.
 - The router listens on **127.0.0.1 only** — unreachable from the network. It is a local tool.
 - In `⇉ Connection`, OpenRouter's key is stored in `ANTHROPIC_API_KEY` as an **empty string** so
   the official Anthropic key does not leak to a third-party provider by accident.

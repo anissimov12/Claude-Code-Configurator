@@ -140,7 +140,7 @@ export function SystemPromptScreen({
   return (
     <Box flexDirection="column">
       <Text bold wrap="truncate-end">
-        System Prompt Hook
+        System Prompt Replacer
       </Text>
       <Text dimColor wrap="truncate-end">
         {`sending: ${sending} · Claude Code itself sends ~${fmtTokens(seen.tok)} tok (${seen.chars} chars)`}
@@ -249,7 +249,10 @@ function SpEditor({
     } else leave(false);
   };
 
-  const insertText = (s: string) => {
+  const insertText = (raw: string) => {
+    /* a Windows/Mac paste arrives with \r in it; a raw \r left inside a line moves the terminal
+     * back to column 0, so the next rendered row overwrites this one (lines vanish or glue) */
+    const s = raw.replace(/\r\n?/g, "\n");
     pushHist();
     const parts = s.split("\n");
     const cur = lines[row] ?? "";

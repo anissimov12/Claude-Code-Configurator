@@ -89,9 +89,18 @@ export function parseDesktop(x: unknown): { enabled: boolean; aliases: DesktopAl
     const model = str((row as AnyObj).model).trim();
     if (!provider || !model) continue;
     const id = makeDesktopId(provider, model);
+    // keep whatever IDs this row carried before (an edited pair, a hand-written ID): Claude
+    // Desktop already has them in its model list, and they must keep resolving to this row
+    const legacy = [
+      str((row as AnyObj).id).trim(),
+      ...(Array.isArray((row as AnyObj).ids)
+        ? (row as AnyObj).ids.map((x: unknown) => str(x).trim())
+        : []),
+    ].filter((x) => x && x !== id && !seen.has(x.toLowerCase()));
     if (seen.has(id)) continue;
     seen.add(id);
-    aliases.push({ id, provider, model });
+    for (const x of legacy) seen.add(x.toLowerCase());
+    aliases.push({ id, ...(legacy.length ? { ids: legacy } : {}), provider, model });
   }
   return { enabled: raw.enabled === true, aliases };
 }

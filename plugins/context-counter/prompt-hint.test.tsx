@@ -351,10 +351,176 @@ test('the seed prices the prompt the router replaces, not the engine\'s', async 
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
 
   const ui = await $.ui.mount({ ...HINT, surface: 'terminal' })
-  // The engine priced a 9000-token system prompt (Claude scale); the
-  // 1000-token remainder rides back at k = 0.763 to 1311 real, and our
-  // own estimate of the router's 2000-char custom text adds 500 real
-  // tokens: 1.8k, drawn on the model's real 262.1k window.
-  expect((await ui.find({ type: 'Text' }))?.text).toBe('ctrl+c to copy (1.8k/262.1k)')
+  // The engine priced a 9000-token system prompt (its own scale); the
+  // 1000-token remainder rides the chars→tokens factor (1 fresh, the seed is
+  // an engine estimate, not a router-scaled figure - never divided by k), and
+  // our own estimate of the router's 2000-char custom text adds 500 tokens:
+  // 1.5k, drawn on the model's real 262.1k window.
+  expect((await ui.find({ type: 'Text' }))?.text).toBe('ctrl+c to copy (1.5k/262.1k)')
+  await ui.unmount()
+})
+
+// The background-haiku shape: a router with a designated haiku row of its own.
+// A background call is a main-loop step naming `local,haiku`; the counter must
+// pass it by, never consuming its record as the main window's fill.
+const CFG_BG = JSON.stringify({
+  enabled: true,
+  scaleUsage: true,
+  active: 'local',
+  maxContext: 0,
+  token: 'sk-r1',
+  systemPrompt: { enabled: false },
+  providers: [{ id: 'local', models: { model: 'qwen', haiku: 'hk' }, contexts: { qwen: '262144', hk: '65536' } }],
+})
+const REC = (seq: number, at: number, incoming: string, window: number, scale: number, estimate: number) =>
+  JSON.stringify({
+    ok: true,
+    served: {
+      at,
+      seq,
+      incoming,
+      provider: 'local',
+      model: incoming.split(',')[1] ?? '',
+      window,
+      scale,
+      estimate,
+      estimate_raw: estimate,
+      usage: null,
+      done: false,
+    },
+  })
+
+test('a background haiku step passes the main counter by: its record never becomes the fill', async ($, on) => {
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.usage', () => ({
+    value: {
+      startedAt: Date.parse('2026-11-15T16:00:00.000Z'),
+      context: { window: 200000, tokens: 50000, percent: 25 },
+      rateLimits: [],
+    },
+  }))
+  on('env.get', (_, e) => ({ value: e.name === 'HOME' ? '/h' : undefined }))
+  on('fs.stat', () => ({ value: { kind: 'file', size: 256, mtimeMs: 2, isLink: false } }))
+  on('fs.read', () => ({ value: CFG_BG }))
+  let peeks = 0
+  on('http.fetch', () => {
+    peeks++
+    return {
+      value: {
+        status: 200,
+        ok: true,
+        headers: {},
+        text: REC(9, AT + 2000, 'local,qwen', 262144, 0.762939, 60000),
+      },
+    }
+  })
+  on('session.measure', ($, e) => ({ changed: e.changed }))
+  on('turn.step', async function* (_: unknown, e: { turnId: string; index: number; model: string }) {
+    yield { kind: 'text' as const, index: 0, text: 'x'.repeat(4000) }
+    yield { kind: 'stop' as const, stopReason: 'end_turn' as const, usage: null }
+    return { turnId: e.turnId, index: e.index, answer: 'x'.repeat(4000), toolUses: [], stopReason: 'end_turn' as const, usage: null }
+  })
+  on('ui.render', ($, e) => {
+    const { Text } = $.ui.resolve(e)
+    const props = e.props as { hint: string; tail?: string }
+
+    return <Text>{[props.hint, props.tail].filter(Boolean).join(' ')}</Text>
+  })
+
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  const ui = await $.ui.mount({ ...HINT, surface: 'terminal' })
+  // the 50k Claude-scale seed rides back at k = 0.763 to 65.5k real, on the real 262.1k
+  expect((await ui.find({ type: 'Text' }))?.text).toBe('ctrl+c to copy (65.5k/262.1k)')
+
+  for await (const c of $.turn.step({ turnId: 't1', index: 0, model: 'local,haiku', messageCount: 2 })) void c
+  // the haiku step passed by without asking the router for a record
+  expect((await ui.find({ type: 'Text' }))?.text).toBe('ctrl+c to copy (65.5k/262.1k)')
+  expect(peeks).toBe(0)
+
+  for await (const c of $.turn.step({ turnId: 't1', index: 1, model: 'local,qwen', messageCount: 3 })) void c
+  // only the main step peeks; its record snaps (60k) and its streamed body rides on
+  expect((await ui.find({ type: 'Text' }))?.text).toBe('ctrl+c to copy (61k/262.1k)')
+  expect(peeks).toBe(1)
+  await ui.unmount()
+})
+
+test('a 1M riding the beta header (no [1m] in the name) scales by the record, not kOf', async ($, on) => {
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.usage', () => ({
+    value: {
+      startedAt: Date.parse('2026-11-15T16:00:00.000Z'),
+      context: { window: 1000000, tokens: 40000, percent: 4 },
+      rateLimits: [],
+    },
+  }))
+  on('env.get', (_, e) => ({ value: e.name === 'HOME' ? '/h' : undefined }))
+  on('fs.stat', () => ({ value: { kind: 'file', size: 256, mtimeMs: 3, isLink: false } }))
+  on('fs.read', () => ({
+    value: JSON.stringify({
+      enabled: true,
+      scaleUsage: true,
+      active: 'local',
+      maxContext: 0,
+      token: 'sk-r1',
+      systemPrompt: { enabled: false },
+      providers: [{ id: 'local', contexts: { qwen: '325000' } }],
+    }),
+  }))
+  on('http.fetch', () => ({
+    // the in-flight record: the 1M the router serves at the beta-header scale,
+    // k = 1000000/325000 = 3.076923; kOf - reading only the name - prices 200000
+    // native (0.615), which would put every divided-back figure 5x off
+    value: {
+      status: 200,
+      ok: true,
+      headers: {},
+      text: REC(15, AT + 5000, 'local,qwen', 325000, 3.076923, 13000),
+    },
+  }))
+  on('session.measure', ($, e) => ({ changed: e.changed }))
+  on('turn.step', async function* (_: unknown, e: { turnId: string; index: number }) {
+    yield { kind: 'text' as const, index: 0, text: 'x'.repeat(4000) }
+    yield {
+      kind: 'stop' as const,
+      stopReason: 'end_turn' as const,
+      usage: {
+        input_tokens: 40000,
+        cache_read_input_tokens: 0,
+        cache_creation_input_tokens: 0,
+        output_tokens: 2000,
+        model: 'local,qwen',
+      },
+    }
+    return {
+      turnId: e.turnId,
+      index: e.index,
+      answer: 'x'.repeat(4000),
+      toolUses: [],
+      stopReason: 'end_turn' as const,
+      usage: {
+        input_tokens: 40000,
+        cache_read_input_tokens: 0,
+        cache_creation_input_tokens: 0,
+        output_tokens: 2000,
+        model: 'local,qwen',
+      },
+    }
+  })
+  on('ui.render', ($, e) => {
+    const { Text } = $.ui.resolve(e)
+    const props = e.props as { hint: string; tail?: string }
+
+    return <Text>{[props.hint, props.tail].filter(Boolean).join(' ')}</Text>
+  })
+
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  const ui = await $.ui.mount({ ...HINT, surface: 'terminal' })
+  // kOf alone (no record seen yet) divides the 40k seed by 0.615: 65k on the 325k window
+  expect((await ui.find({ type: 'Text' }))?.text).toBe('ctrl+c to copy (65k/325k)')
+
+  for await (const c of $.turn.step({ turnId: 't1', index: 0, model: 'local,qwen', messageCount: 2 })) void c
+  // the record's scale (3.077) replaces kOf's 0.615: the engine's stop figures ride
+  // back at it - 42000/3.076923 = 13.7k. With kOf alone they would land at 68.3k.
+  expect((await ui.find({ type: 'Text' }))?.text).toBe('ctrl+c to copy (13.7k/325k)')
   await ui.unmount()
 })

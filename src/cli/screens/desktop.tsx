@@ -6,16 +6,18 @@
 
 import { useEffect, useState } from "react";
 import { Box, Text } from "ink";
+import TextInput from "ink-text-input";
 import {
-  fetchModelList,
+  fetchModelRows,
   makeDesktopId,
+  routerUrl,
   type DesktopAlias,
   type RouterConfig,
   type RouterProvider,
 } from "../../router";
 import { provLabel } from "../data/picker";
 import { Form, type FieldDef } from "../ui/form";
-import { Hint, Menu, type MenuItem } from "../ui/menu";
+import { EDIT_HINT, Hint, Menu, type MenuItem } from "../ui/menu";
 import { copyToClipboard } from "../ui/clipboard";
 import { chromeFor, useChrome, useTerminal } from "../ui/terminal";
 
@@ -23,7 +25,9 @@ const DESKTOP_NOTE =
   "Claude Code Desktop only accepts model IDs of the form claude-..., so a model of another " +
   "provider cannot be picked there directly. Here the router hands out one fake ID per model: " +
   "put that ID into Claude Code Desktop as the model, and the router sends the request to the " +
-  "real provider. The ID is the hash of the pair, so it stays the same.";
+  "real provider. The ID is the hash of the pair, so it stays the same. In Desktop's " +
+  "Gateway base URL field goes the URL below EXACTLY as it is - no /v1 at the end: the app " +
+  "appends /v1/messages itself, and a typed /v1 lands the request on /v1/v1/messages.";
 
 type Sub = "home" | "add" | "custom" | "model";
 
@@ -31,11 +35,18 @@ export function DesktopScreen({
   router,
   setRouter,
   notify,
+  editPort,
+  setEditPort,
+  applyPort,
   onBack,
 }: {
   router: RouterConfig;
   setRouter: (next: RouterConfig) => boolean;
   notify: (ok: boolean, text: string) => void;
+  /** the Router screen's port editor: one port, one restart path, both screens reach it */
+  editPort: string | null;
+  setEditPort: (next: string | null) => void;
+  applyPort: (text: string) => void;
   onBack: () => void;
 }) {
   const [sub, setSub] = useState<Sub>("home");
@@ -44,7 +55,7 @@ export function DesktopScreen({
   const { reserved, showNote, showHint } = chromeFor({
     rows,
     columns,
-    head: useChrome() + 2, // app frame, title, the blank under it
+    head: useChrome() + 3, // app frame, title, the URL/port line, the blank under it
     hint,
     note: sub === "home" ? DESKTOP_NOTE : undefined,
   });
@@ -52,6 +63,9 @@ export function DesktopScreen({
   const desktop = router.desktop;
   const providers = router.providers;
   const [open, setOpen] = useState<DesktopAlias | null>(null);
+  // provider preselected in "Add a custom model" (the row that offered it: a provider whose
+  // /models refused or listed nothing)
+  const [customPid, setCustomPid] = useState("");
 
   const save = (aliases: DesktopAlias[], enabled: boolean, msg: string) => {
     if (setRouter({ ...router, desktop: { enabled, aliases } })) notify(true, msg);
@@ -120,7 +134,10 @@ export function DesktopScreen({
       <AddModelsScreen
         router={router}
         onAdd={add}
-        onCustom={() => setSub("custom")}
+        onCustom={(pid) => {
+          setCustomPid(pid ?? "");
+          setSub("custom");
+        }}
         onBack={() => setSub("home")}
       />
     );
@@ -131,15 +148,16 @@ export function DesktopScreen({
       { key: "provider", label: "Provider", options: providers.map((p) => provLabel(p, providers)) },
       { key: "model", label: "Model ID (the real one of the provider)" },
     ];
+    // the provider the row pointed at (a provider whose /models refused or listed nothing),
+    // else the first one; Form reads `initial` only on mount, hence the key
+    const pre = providers.find((x) => x.id === customPid) ?? providers[0];
     return (
       <Form
+        key={`custom:${customPid}`}
         title="Add a custom model"
         menuKey="desktop:custom"
         fields={fields}
-        initial={{
-          provider: providers[0] ? provLabel(providers[0], providers) : "",
-          model: "",
-        }}
+        initial={{ provider: pre ? provLabel(pre, providers) : "", model: "" }}
         onBack={() => setSub("add")}
         actions={[
           {
@@ -159,6 +177,11 @@ export function DesktopScreen({
     );
   }
 
+  const copyLine = async (text: string, okMsg: string) => {
+    const ok = await copyToClipboard(text);
+    notify(ok, ok ? okMsg : "Could not copy - the clipboard is not available");
+  };
+
   const items: MenuItem[] = [
     {
       label: "Enable",
@@ -167,6 +190,26 @@ export function DesktopScreen({
       onSelect: toggleEnable,
       onLeft: toggleEnable,
       onRight: toggleEnable,
+    },
+    {
+      // what goes into Claude Code Desktop's "Gateway base URL" field, exactly as shown
+      label: "Copy Gateway URL",
+      value:
+        editPort !== null ? (
+          <TextInput
+            value={editPort}
+            onChange={(x) => setEditPort(x.replace(/\D/g, ""))}
+            onSubmit={() => {
+              const v = editPort;
+              setEditPort(null);
+              applyPort(v);
+            }}
+          />
+        ) : (
+          <Text dimColor>{`${routerUrl(router)} - this port`}</Text>
+        ),
+      onSelect: () => void copyLine(routerUrl(router), `Gateway URL copied: ${routerUrl(router)}`),
+      onRight: () => setEditPort(String(router.port)),
     },
     ...desktop.aliases.map((a): MenuItem => {
       const p = providers.find((x) => x.id === a.provider);
@@ -189,11 +232,21 @@ export function DesktopScreen({
       <Text bold wrap="truncate-end">
         Claude Desktop Router
       </Text>
+      <Text dimColor wrap="truncate-end">
+        {routerUrl(router)} · {desktop.enabled ? "on" : "off"} ·{" "}
+        {editPort !== null ? "digits only, Enter applies" : "→ on the URL row changes the port"}
+      </Text>
       <Box marginTop={1}>
-        <Menu items={items} onBack={onBack} cursorKey="desktop" reserved={reserved} />
+        <Menu
+          items={items}
+          onBack={onBack}
+          isActive={editPort === null}
+          cursorKey="desktop"
+          reserved={reserved}
+        />
       </Box>
       {showNote ? <Hint>{DESKTOP_NOTE}</Hint> : null}
-      {showHint ? <Hint>{hint}</Hint> : null}
+      {showHint ? <Hint>{editPort !== null ? EDIT_HINT : hint}</Hint> : null}
     </Box>
   );
 }
@@ -206,12 +259,17 @@ function AddModelsScreen({
 }: {
   router: RouterConfig;
   onAdd: (provider: RouterProvider, model: string) => void;
-  onCustom: () => void;
+  onCustom: (pid?: string) => void;
   onBack: () => void;
 }) {
   const providers = router.providers;
-  const [lists, setLists] = useState<Record<string, string[]>>({});
-  const [loading, setLoading] = useState(true);
+  // provider id -> its model IDs; null = the provider did not answer /models. Every provider
+  // is asked at once and each list lands the moment it arrives: asking them one after another
+  // made the whole screen wait for the slowest one, and the fast models looked "not loaded".
+  const [lists, setLists] = useState<Record<string, string[] | null>>({});
+  // what the lists depend on: the providers themselves. Saving an alias rebuilds the router
+  // object but keeps the provider rows - the screen must not refetch everything on every save.
+  const sig = providers.map((p) => `${p.id} ${p.baseUrl}`).join("\n");
   const { rows, columns } = useTerminal();
   const hint = "↑↓ select · Enter add · Esc back";
   const { reserved, showHint } = chromeFor({
@@ -223,33 +281,44 @@ function AddModelsScreen({
 
   useEffect(() => {
     let on = true;
-    void (async () => {
-      const out: Record<string, string[]> = {};
-      for (const p of providers) {
-        const ids = await fetchModelList(p);
-        out[p.id] = ids;
-        if (!on) return;
-      }
-      if (on) {
-        setLists(out);
-        setLoading(false);
-      }
-    })();
+    for (const p of providers) {
+      void (async () => {
+        const ids = await fetchModelRows(p);
+        if (on) setLists((l) => ({ ...l, [p.id]: ids ? ids.map((m) => m.id) : null }));
+      })();
+    }
     return () => {
       on = false;
     };
-  }, [providers]);
+  }, [sig]);
 
-  const known = new Set(router.desktop.aliases.map((a) => a.id));
+  const known = new Set(
+    router.desktop.aliases.flatMap((a) => [a.id, ...(a.ids ?? [])]),
+  );
+  const settled = providers.filter((p) => lists[p.id] !== undefined).length;
+  const loading = settled < providers.length;
 
   const items: MenuItem[] = [];
   for (const p of providers) {
     const models = lists[p.id];
-    if (models && !models.length) continue; // the provider does not offer models
     const title = `▸ ${provLabel(p, providers)}`;
-    if (!models) {
+    if (models === undefined) {
       // still loading
       items.push({ label: title, value: <Text dimColor>loading…</Text>, onSelect: () => {} });
+      continue;
+    }
+    if (models === null || !models.length) {
+      // it refused /models or lists nothing: offer the hand-typed row on the provider itself,
+      // instead of hiding it - a hidden provider read as "its models never loaded"
+      items.push({
+        label: title,
+        value: (
+          <Text dimColor>
+            {models === null ? "no answer from /models" : "lists no models"} - custom ID?
+          </Text>
+        ),
+        onSelect: () => onCustom(p.id),
+      });
       continue;
     }
     items.push({ label: title, value: <Text dimColor>{models.length} models</Text>, onSelect: () => {} });
@@ -274,7 +343,9 @@ function AddModelsScreen({
         Add model - the fake ID is shown next to it
       </Text>
       <Text dimColor wrap="truncate-end">
-        {loading ? "asking the providers for their models…" : "the list comes from the provider"}
+        {loading
+          ? `asking the providers for their models… ${settled}/${providers.length}`
+          : "the list comes from the provider"}
       </Text>
       <Box marginTop={1}>
         <Menu items={items} onBack={onBack} cursorKey="desktop:add" reserved={reserved} />

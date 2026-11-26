@@ -36,7 +36,7 @@ export const CHANGELOG: { ver: string; notes: string[] }[] = [
     notes: [
       "Version jumped 0.3.34 -> 0.5.0: 0.3.35 and 0.4.x never shipped alone",
       "Auth: one key path now (apiKeyHelper, not env), so Claude Code's both-keys-set warning is gone; every save re-tidies settings.json",
-      "System Prompt Hook (NEW): the router replaces Claude Code's prompt and records the live one; nano-style editor, Lean copy",
+      "System Prompt Replacer (NEW): the router replaces Claude Code's prompt and records the live one; nano-style editor, Lean copy",
       "Claude Desktop Router (BETA): one stable fake claude-... ID per model, any provider or custom ID",
       "Extra (plugins) (NEW): a main-menu screen for ccfg's plugins shipped in plugins/ (the app's own marketplace): Enter - install/on/off, d - delete",
       "context-counter and auto-continue (NEW): -IM_END- as the last token ends the work, /autocontinue switches the check, cap 30",
@@ -44,8 +44,18 @@ export const CHANGELOG: { ver: string; notes: string[] }[] = [
       "Context API for plugins (NEW): GET /v1/context answers the live model context (real window + real fill); context-counter draws (used/total) from it",
       "Router scales usage to the model's real window (200k, or 1M for a [1m] row): hot reload, no restart",
       "Dropped CLAUDE_CODE_MAX_CONTEXT_TOKENS and CLAUDE_CODE_DISABLE_1M_CONTEXT (ccfg clears them)",
-      "Claude Tools Enable: risky rows carry their own ⚠, off! mark and reason; ToolSearch under \"Disabling is not recommended\"",
+      "Claude Tools Hooker (renamed from Claude Tools Enable): risky rows carry their own ⚠, off! mark and reason; ToolSearch under \"Disabling is not recommended\"",
+      "Log system prompts moved from the Router screen into Claude Tools Hooker - it sits next to the import that reads that log",
+      "auto-continue also runs in the Claude Code extension (VS Code, JetBrains); context-counter is terminal-only (no hint line to draw on)",
+      "auto-continue: the re-prompt is English on every surface (one contract for local and cloud models); each check draws its own chat row (a ring of 3: the last checks stay, the history does not pile up) - (checking) -> (done/continue), blank row above; -IM_END- is stripped from the drawn answer, like a thinking block",
+      "auto-continue in the extension: the chat row is not drawn there, so the verdict lands as a notification-bar line (the toast's scrollback form) - the check is heard on that surface too",
+      "auto-continue: compact notice - the status line under the prompt shows 'auto-continue: checking…' while a check runs; the continuation step's 'Thought for Ns' thinking row is dropped from the chat",
+      "Fixed auto-continue: the cap 30 is spent only by the person's prompts - the re-prompt, task notifications and other injected meta prompts no longer renew it; a session parked on scheduled wakes (/loop, cron) passes the stop by (the wake ends it); -IM_END- is stripped from the drawn reply's tail only (an answer quoting the marker keeps it); the verdict rows are the prompt's own - the person's next prompt clears them and the ring rewinds (the indicator stops stacking through the chat)",
+      "Fixed context-counter: a background haiku call no longer snaps the main fill to its record (the meter stopped blinking to the haiku figure mid-turn); a 1M riding the context-1m beta header (no [1m] in the name) scales by the router's own scale from /v1/context, not kOf alone; the fresh-session breakdown seed is no longer divided by k (it is the engine's own estimate, not a router-scaled figure) - the prefill line stops inflating past the window (412k/393k shapes)",
       "Fixed: streamed tool calls no longer lose their arguments (parts sent whole)",
+      "Fixed Claude Desktop Router: a stale claude-<hash> with the mode off answers a clear error instead of falling through to another provider's default model; edited rows keep their old IDs (ids in router.json, listed by /v1/models too); refusals (bad token, unknown route, unknown ID) now land in router.log as REFUSED lines",
+      "Fixed Claude Desktop Router: Claude Code Desktop appends /v1/messages itself, so a Gateway base URL typed as \".../v1\" landed on /v1/v1/messages (the app showed it as \"There's an issue with the selected model…\") - such paths are served now and hinted once in the log; the screen gained a Copy Gateway URL row (the exact base URL to paste, no /v1) with the port editable on it (→), the same editor as Router -> Port",
+      "Fixed model lists: every provider is asked at once (the Add model screen waited for the slowest one), refused providers stay listed with their custom-ID row instead of vanishing, the /models timeout is 15 s with one retry, and probing a slash-named model (\"deepseek/deepseek-chat\") reads its window now (encodeURIComponent, not encodeURI)",
       "Fixed: the router starts when run from source under Node; slow starts too",
       "Damaged router.json falls back to router.json.bak, not to \"no providers\"",
       "Autostart/stop: the toggle keeps the Autostart row, the PID fallback skips this process",
@@ -215,6 +225,24 @@ export function withEnv(cfg: Json, fn: (env: Env) => void): Json {
   if (Object.keys(env).length) next.env = env;
   else delete next.env;
   return next;
+}
+
+/* settings.json top-level "attribution" (not env): the empty strings and false drop Claude
+ * Code's own watermarks - the Co-Authored-By line in commit messages, the "Generated with
+ * Claude Code" footer in PR descriptions, and the cloud session URL. Turning it off deletes
+ * the key, so Claude Code's defaults come back; a partial key the user wrote himself is not
+ * touched by the off path unless it is exactly the shape this app writes. */
+export function withAttribution(cfg: Json, on: boolean): Json {
+  const next: Json = structuredClone(cfg);
+  if (on) next.attribution = { commit: "", pr: "", sessionUrl: false };
+  else if (isAttributionOff(cfg)) delete next.attribution;
+  return next;
+}
+
+/** true only when the key is exactly the blank shape this app writes */
+export function isAttributionOff(cfg: Json): boolean {
+  const a = cfg.attribution;
+  return !!a && a.commit === "" && a.pr === "" && a.sessionUrl === false;
 }
 
 export function withPermissions(cfg: Json, fn: (p: Json) => void): Json {

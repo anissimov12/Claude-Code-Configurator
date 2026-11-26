@@ -35,6 +35,10 @@ export const KNOWN_TOOLS: Record<string, { group: string; hint: string; noDisabl
   ExitWorktree: { group: "Git", hint: "leave the worktree" },
   NotebookEdit: { group: "Other", hint: "edit Jupyter cells" },
   ReportFindings: { group: "Other", hint: "code-review reports" },
+  DeferredToolPlaceholder: {
+    group: "Other",
+    hint: "keeps deferred-tool loading active - the model never calls it",
+  },
 };
 
 export const LEAN_DISABLED = [

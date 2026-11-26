@@ -80,6 +80,14 @@ export function ToolsScreen({
       { ignoreMcp: !router.ignoreMcp },
       `Ignore MCP: ${router.ignoreMcp ? "off" : "on"}`,
     );
+  /* the prompt log lives here because this screen is where it is used: the import below reads it */
+  const toggleSysLog = () =>
+    save(
+      { logSystemPrompts: !router.logSystemPrompts },
+      router.logSystemPrompts
+        ? "Log system prompts: off - applies immediately"
+        : `Log system prompts: on - ${SYSTEM_LOG_FILE} (applies immediately)`,
+    );
   const importLog = () => {
     let r: ReturnType<typeof importToolsFromLog>;
     try {
@@ -115,6 +123,14 @@ export function ToolsScreen({
       onSelect: toggleIgnoreMcp,
       onLeft: toggleIgnoreMcp,
       onRight: toggleIgnoreMcp,
+    },
+    {
+      label: "Log system prompts",
+      flag: router.logSystemPrompts,
+      value: <Text dimColor>for the import above</Text>,
+      onSelect: toggleSysLog,
+      onLeft: toggleSysLog,
+      onRight: toggleSysLog,
     },
     ...normal.map((e): MenuItem => {
       const on = !isOff(e.name);
@@ -157,7 +173,7 @@ export function ToolsScreen({
   return (
     <Box flexDirection="column">
       <Text bold wrap="truncate-end">
-        Claude Tools Enable <Shine text="(BETA)" />
+        Claude Tools Hooker <Shine text="(BETA)" />
       </Text>
       <Text dimColor wrap="truncate-end">
         Sent to model: {enabled.length}/{entries.length} tools · ~{kTok(sum(enabled))} of ~{kTok(sum(entries))} tok/request

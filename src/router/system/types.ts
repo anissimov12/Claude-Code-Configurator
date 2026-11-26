@@ -47,6 +47,9 @@ export interface RouterProvider {
 export interface DesktopAlias {
   /** the fake model ID the user types into Claude Code Desktop: claude-<hash> */
   id: string;
+  /** ids this row carried before its pair was edited (the hash follows the pair). Claude Desktop
+   *  keeps the ID once written into its Model list, so they still resolve - to this row now. */
+  ids?: string[];
   /** id of the router provider the real model lives on */
   provider: string;
   /** the real model ID of that provider */
