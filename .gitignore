@@ -1,4 +1,10 @@
 node_modules/
 claude-config*
+CLAUDE*
 bin/
 TODO*
+graphify*
+.claude*
+!plugins/.claude-plugin/
+plugins/**/node_modules/
+!plugins/*/.claude-plugin/

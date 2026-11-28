@@ -5,15 +5,28 @@
 import { log } from "../system/logging";
 import { rand } from "../system/util";
 import type { AnyObj } from "../system/types";
-import { scaleTok } from "../network/context";
+import { noteCompletion, scaleTok, type ServedRec } from "../network/context";
 import { mapStop } from "./response";
 
-/** Turns OpenAI deltas into a valid Anthropic event sequence. */
+/** Turns OpenAI deltas into a valid Anthropic event sequence.
+ *
+ * Tool-call arguments are NOT emitted as they arrive. A provider sends a call in pieces
+ * (the name, then the JSON in fragments) and interleaves them between parallel calls or with
+ * text, so streaming the fragments straight into the block loses the tail: once text between
+ * the pieces opens its own block, the call's block is already closed and the fragments after
+ * it are dropped, so the model sees truncated or empty arguments. Instead every call is
+ * collected here and flushed as one complete tool_use block at end(), in the order they were
+ * announced. Claude Code reads tool_use blocks from the message it has assembled by
+ * message_stop, so the later send costs nothing and the arguments stay whole. */
 export class AnthropicEmitter {
   private idx = -1;
-  private open: "text" | "thinking" | "tool" | null = null;
-  private tools = new Map<number, ToolState>();
-  private cur: ToolState | null = null;
+  private open: "text" | "thinking" | null = null;
+  /** calls in announce order - flushed as whole blocks at end() */
+  private calls: ToolState[] = [];
+  /** provider delta index -> the call it currently carries; a reused index with a new id starts
+   *  a new call in calls[] (the old one is not overwritten, its collected args must survive) */
+  private byIndex = new Map<number, ToolState>();
+  /** true only when at least one tool_use block was actually sent */
   anyTool = false;
 
   constructor(private send: (event: string, data: AnyObj) => void) {}
@@ -39,7 +52,7 @@ export class AnthropicEmitter {
     this.send("content_block_delta", { type: "content_block_delta", index: this.idx, delta });
   }
 
-  private openBlock(kind: "text" | "thinking" | "tool", block: AnyObj) {
+  private openBlock(kind: "text" | "thinking", block: AnyObj) {
     this.close();
     this.idx++;
     this.open = kind;
@@ -52,12 +65,31 @@ export class AnthropicEmitter {
 
   close() {
     if (!this.open) return;
-    if (this.open === "tool" && this.cur && !this.cur.sawArgs)
-      this.delta({ type: "input_json_delta", partial_json: "{}" });
     if (this.open === "thinking") this.delta({ type: "signature_delta", signature: "router" });
     this.send("content_block_stop", { type: "content_block_stop", index: this.idx });
     this.open = null;
-    this.cur = null;
+  }
+
+  /** the collected calls, one complete block each (a call with no argument fragments still gets
+   *  "{}", so the input is never empty - some providers announce a call with only the name).
+   *  A delta that announced no name is dropped: nothing to send, and no tool_use was implied. */
+  private flushTools(): void {
+    for (const t of this.calls) {
+      if (!t.name) continue;
+      this.idx++;
+      this.send("content_block_start", {
+        type: "content_block_start",
+        index: this.idx,
+        content_block: { type: "tool_use", id: t.id || `toolu_${rand()}`, name: t.name, input: {} },
+      });
+      this.send("content_block_delta", {
+        type: "content_block_delta",
+        index: this.idx,
+        delta: { type: "input_json_delta", partial_json: t.args || "{}" },
+      });
+      this.send("content_block_stop", { type: "content_block_stop", index: this.idx });
+      this.anyTool = true;
+    }
   }
 
   text(s: string) {
@@ -72,45 +104,25 @@ export class AnthropicEmitter {
 
   tool(tc: AnyObj) {
     const key = Number.isInteger(tc.index) ? tc.index : 0;
-    let t = this.tools.get(key);
-    // some providers reuse index 0 for every call and tell them apart by id only
-    if (t && tc.id && t.id && tc.id !== t.id) t = undefined;
+    const fn = tc.function ?? {};
+    let t = this.byIndex.get(key);
+    // the provider index now carries a different id: that is the next call announced on it
+    if (t && tc.id && t.id && t.id !== tc.id) t = undefined;
     if (!t) {
-      t = { id: "", name: "", started: false, pending: "", sawArgs: false };
-      this.tools.set(key, t);
+      t = { id: "", name: "", args: "" };
+      this.calls.push(t);
+      this.byIndex.set(key, t);
     }
     if (tc.id && !t.id) t.id = tc.id;
-    const fn = tc.function ?? {};
-    if (fn.name && !t.started) t.name += fn.name;
-
-    if (!t.started && t.name) {
-      this.openBlock("tool", {
-        type: "tool_use",
-        id: t.id || `toolu_${rand()}`,
-        name: t.name,
-        input: {},
-      });
-      t.started = true;
-      this.cur = t;
-      this.anyTool = true;
-      if (t.pending) {
-        this.delta({ type: "input_json_delta", partial_json: t.pending });
-        t.sawArgs = true;
-        t.pending = "";
-      }
-    }
+    if (fn.name && !t.name) t.name += fn.name;
 
     const args = typeof fn.arguments === "string" ? fn.arguments : fn.arguments ? JSON.stringify(fn.arguments) : "";
-    if (!args) return;
-    if (!t.started) t.pending += args;
-    else if (this.cur === t && this.open === "tool") {
-      this.delta({ type: "input_json_delta", partial_json: args });
-      t.sawArgs = true;
-    }
+    if (args) t.args += args; // collected, not streamed: interleave cannot cut the tail off
   }
 
   end(finish: string | null, usage: { in: number; out: number }) {
     this.close();
+    this.flushTools();
     if (this.idx < 0) {
       this.openBlock("text", { type: "text", text: "" });
       this.close();
@@ -127,9 +139,8 @@ export class AnthropicEmitter {
 export interface ToolState {
   id: string;
   name: string;
-  started: boolean;
-  pending: string;
-  sawArgs: boolean;
+  /** the argument fragments as collected - streamed out as one input_json_delta at the end */
+  args: string;
 }
 
 export const SSE_HEADERS = {
@@ -140,6 +151,7 @@ export const SSE_HEADERS = {
 
 export function streamResponse(
   up: Response,
+  rec: ServedRec,
   incoming: string,
   ac: AbortController,
   estIn: number,
@@ -212,7 +224,16 @@ export function streamResponse(
               outChars += d.content.length;
               em.text(d.content);
             }
-            for (const tc of d.tool_calls ?? []) em.tool(tc);
+            // outChars feeds the no-usage reportedOut fallback below: tool-call
+            // arguments land in the context too, so count their fragments —
+            // otherwise the estimate stands without them and the counter jumps
+            // down by the args' size at a step that streamed a big Edit/Write
+            for (const tc of d.tool_calls ?? []) {
+              const a = tc.function?.arguments;
+              if (typeof a === "string") outChars += a.length;
+              else if (a) outChars += JSON.stringify(a).length;
+              em.tool(tc);
+            }
             if (ch.finish_reason) finish = ch.finish_reason;
           }
         }
@@ -222,6 +243,7 @@ export function streamResponse(
         const claudeInput = scaleTok(reportedIn, k);
         const realPct = window > 0 && realInput > 0 ? `${(realInput / window * 100).toFixed(2)}%` : "n/a";
         log(`${tag} TOKEN_CONTEXT | claude_code_input_tokens=${claudeInput} | provider_actual_input_tokens=${realInput || "n/a"} | provider_context_window=${window || "unknown"} | provider_context_used=${realPct} | scale=${k.toFixed(6)} | provider_output_tokens=${usage.out || "n/a"} | claude_code_output_tokens=${scaleTok(reportedOut, k)} | input_source=${usage.in ? "provider_usage" : "estimate_chars_div4"}`);
+        noteCompletion(rec, usage.in, usage.out); // closes this request's /v1/context record
         em.end(finish, {
           in: scaleTok(reportedIn, k),
           out: scaleTok(reportedOut, k),

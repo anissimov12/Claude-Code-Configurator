@@ -5,12 +5,14 @@
 .      github.com/anissimov12       */
 
 /* src/cli/app.tsx (main TUI (React/Ink base), point)*/
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Box, Text, useApp } from "ink";
 import {
   APP_VERSION,
   CONFIG_PATH,
+  isAttributionOff,
   saveConfig,
+  withAttribution,
   withEnv,
   withLoginHelper,
   withPermissions,
@@ -36,16 +38,34 @@ import {
   writePicker,
   type PickerEntry,
 } from "./data/picker";
-import { activeOf } from "./data/router";
+import { activeOf, stripLegacyWindowEnv } from "./data/router";
 import { autoModeDisabled, cycleMode, modeLabel, readDefaultMode } from "./data/settings";
+import { detectIpZone } from "./data/timezone";
+import {
+  installPlugin,
+  migrateRenamed,
+  marketplaceSource,
+  pluginsRoot,
+  probePlugins,
+  reinstallMarketplace,
+  removePlugin,
+  togglePlugin,
+  type PluginState,
+  type Probe,
+} from "./data/plugins";
 import { Hint, Menu, NAV_HINT } from "./ui/menu";
 import { chromeFor, ChromeContext, textRows, useTerminal } from "./ui/terminal";
 import { ProviderForm } from "./screens/provider";
 import { PickerScreen } from "./screens/picker";
 import { ChangelogScreen } from "./screens/changelog";
+import { ExtraScreen } from "./screens/extra";
+import { StatuslineScreen } from "./screens/statusline";
+import { hasSubscription } from "./data/subscription";
 import { Settings } from "./screens/settings";
 import { RouterScreen } from "./screens/router";
 import { ToolsScreen } from "./screens/tools";
+import { ToolsDenyScreen } from "./screens/toolsdeny";
+import { deniedTools } from "./data/toolsdeny";
 import { ViewScreen } from "./screens/view";
 
 export { FocusRing } from "./focus";
@@ -56,8 +76,11 @@ type Screen =
   | { name: "providers" }
   | { name: "form"; provider: Provider }
   | { name: "picker" }
+  | { name: "extra" }
+  | { name: "statusline" }
   | { name: "settings" }
   | { name: "tools" }
+  | { name: "toolsdeny" }
   | { name: "changelog" }
   | { name: "view" };
 
@@ -67,8 +90,42 @@ export function App({ initial, routerInitial }: { initial: Json; routerInitial?:
   const [router, setRouterState] = useState<RouterConfig>(() => routerInitial ?? loadRouter());
   const [screen, setScreen] = useState<Screen>({ name: "main" });
   const [status, setStatus] = useState<{ ok: boolean; text: string } | null>(null);
+  const [probe, setProbe] = useState<Probe | null>(null);
+  /* `claude plugin ...` runs as a child process, asynchronously: the UI never waits for it.
+   * A newer probe wins over an older one (probeSeq), and one mutation runs at a time (busyRef). */
+  const probeSeq = useRef(0);
+  const busyRef = useRef(false);
+  const migrated = useRef(false);
+  const reprobe = async () => {
+    const seq = ++probeSeq.current;
+    const next = await probePlugins();
+    if (seq === probeSeq.current) setProbe(next);
+    // a plugin this build renamed (context-counter → statusline) is moved over once per run
+    if (next.ok && next.legacy.length && !migrated.current) {
+      migrated.current = true;
+      await exclusive(async () => {
+        const r = await migrateRenamed(next, next.sourcePath ?? marketplaceSource(pluginsRoot()));
+        setStatus(
+          r.ok
+            ? { ok: true, text: `✓ Plugin renamed: ${r.text} - restart Claude Code` }
+            : { ok: false, text: `✗ Plugin rename failed: ${r.text}` },
+        );
+        await reprobe();
+      });
+    }
+  };
+  useEffect(() => {
+    void reprobe();
+  }, []);
   const { rows, columns } = useTerminal();
   const chrome = 3 + (status ? 1 + textRows(status.text, columns) : 0);
+  /* the ✓/✗ line under the config path clears itself 4.5 s after it appears (the editor-closed
+   * and toggle notices included); a new message replaces the line and restarts the timer */
+  useEffect(() => {
+    if (!status) return;
+    const t = setTimeout(() => setStatus(null), 4500);
+    return () => clearTimeout(t);
+  }, [status]);
   const mainHint = "↑↓ select · →/Enter open · Ctrl+C quit";
   const providersHint = `● - active provider · ${NAV_HINT}`;
   const mainChrome = chromeFor({ rows, columns, head: chrome, hint: mainHint });
@@ -82,8 +139,12 @@ export function App({ initial, routerInitial }: { initial: Json; routerInitial?:
 
   const commit = (next: Json, msg: string): boolean => {
     try {
-      // keep the login helper in step with the token (router on/off changes it)
-      if (loadRouter().hideLogin) next = withLoginHelper(next, true);
+      /* every save re-applies ccfg's single key path: settings.json holds the key either in
+       * apiKeyHelper ("Hide Not logged in notice") or in env.ANTHROPIC_AUTH_TOKEN, never both -
+       * both is what Claude Code warns about on start-up, and router on/off toggles it */
+      const r = loadRouter();
+      next = withLoginHelper(next, r.hideLogin, r);
+      next = stripLegacyWindowEnv(next); // a leftover CLAUDE_CODE_MAX_CONTEXT_TOKENS never survives a save
       saveConfig(next);
       setCfg(next);
       setStatus(msg ? { ok: true, text: `✓ ${msg}` } : null);
@@ -126,6 +187,15 @@ export function App({ initial, routerInitial }: { initial: Json; routerInitial?:
       }),
       msg,
     );
+
+  // env.TZ = the zone of the current IP, so "Resets 9pm (<zone>)" in /usage does not show the real region
+  const toggleTimezone = async () => {
+    if (env.TZ) return void applyEnv({ TZ: null }, "Time zone from IP: off");
+    setStatus({ ok: true, text: "… detecting the time zone of the IP" });
+    const zone = await detectIpZone();
+    if (!zone) return setStatus({ ok: false, text: "✗ Could not detect the time zone (no network?)" });
+    applyEnv({ TZ: zone }, `Time zone from IP: ${zone} - restart Claude Code to apply`);
+  };
 
   // models from the current aliases that are not in /model yet
   // (with the router on, aliases live in router providers and are addressed as "id,model")
@@ -197,6 +267,98 @@ export function App({ initial, routerInitial }: { initial: Json; routerInitial?:
       go({ name: "settings" });
   };
 
+  // settings.json top-level "attribution": "" / "" / false drop the Claude Code watermarks
+  const toggleAttribution = () => {
+    const on = isAttributionOff(cfg);
+    if (commit(withAttribution(cfg, !on), `Claude attribution: ${on ? "restored" : "watermarks disabled"}`))
+      go({ name: "settings" });
+  };
+
+  // settings.json top-level "syntaxHighlightingDisabled": true turns off syntax colors in diffs;
+  // the default (key absent) is on, so enabling again deletes the key
+  const toggleDiffSyntax = () => {
+    const off = cfg.syntaxHighlightingDisabled === true;
+    const next = { ...cfg };
+    if (off) delete next.syntaxHighlightingDisabled;
+    else next.syntaxHighlightingDisabled = true;
+    if (commit(next, `Diffs syntax: ${off ? "on" : "off"}`)) go({ name: "settings" });
+  };
+
+  // Extra (plugins): install / on-off / delete through `claude plugin ... --json`. Claude Code
+  // owns the settings.json keys (extraKnownMarketplaces, enabledPlugins) — ccfg only shells out,
+  // so its atomic saves never touch them. Every change lands at the next Claude Code start.
+  const exclusive = async (work: () => Promise<void>) => {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    try {
+      await work();
+    } finally {
+      busyRef.current = false;
+    }
+  };
+  const toggleExtraPlugin = (p: PluginState) => exclusive(async () => {
+    setStatus({ ok: true, text: `… ${p.name}` });
+    if (!p.installed) {
+      const src = probe?.sourcePath ?? marketplaceSource(pluginsRoot());
+      if (p.stale) {
+        const rp = await reinstallMarketplace(src);
+        if (!rp.ok) {
+          setStatus({ ok: false, text: `✗ Marketplace re-add failed: ${rp.text}` });
+          return;
+        }
+      }
+      const r = await installPlugin(p.id, src);
+      setStatus(
+        r.ok
+          ? { ok: true, text: `✓ ${p.name} installed - restart Claude Code to see the plugin` }
+          : { ok: false, text: `✗ Install failed: ${r.text}` },
+      );
+      await reprobe();
+      return;
+    }
+    const r = await togglePlugin(p.id, !p.enabled);
+    if (!r.ok) {
+      setStatus({ ok: false, text: `✗ ${p.enabled ? "Disable" : "Enable"} failed: ${r.text}` });
+      return;
+    }
+    // p.enabled is the state BEFORE the toggle: re-pin only when switching a stale plugin ON;
+    // switching it off must stay off (a reinstall would turn it back on)
+    if (!p.enabled && p.stale) {
+      const src = probe?.sourcePath ?? marketplaceSource(pluginsRoot());
+      const rp = await reinstallMarketplace(src);
+      const ri = rp.ok ? await installPlugin(p.id, src) : null;
+      setStatus(
+        rp.ok && ri && ri.ok
+          ? { ok: true, text: `✓ ${p.name} on (re-pinned to this ccfg's files) - restart Claude Code` }
+          : { ok: false, text: `✗ Re-pin failed: ${rp.text}${ri ? ` ${ri.text}` : ""}` },
+      );
+      await reprobe();
+      return;
+    }
+    setStatus({
+      ok: true,
+      text: `✓ ${p.name} ${p.enabled ? "off" : "on"} - restart Claude Code to apply`,
+    });
+    await reprobe();
+  });
+  const removeExtraPlugin = (p: PluginState) => exclusive(async () => {
+    if (!p.installed) return;
+    setStatus({ ok: true, text: `… ${p.name}` });
+    const lastOfMarketplace = (probe?.cliInstalled.length ?? 0) <= 1;
+    const r = await removePlugin(p.id, lastOfMarketplace);
+    if (!r.ok) {
+      setStatus({ ok: false, text: `✗ Delete failed: ${r.text}` });
+      return;
+    }
+    setStatus({
+      ok: true,
+      text: `✓ ${p.name} deleted${r.removedMarketplace ? " (marketplace removed with it)" : ""} - restart Claude Code${r.text ? ` (warning: ${r.text})` : ""}`,
+    });
+    await reprobe();
+  });
+
+  // Max context: the router's hard cap on every model's window, the number Scale usage divides by.
+  // It lives only in router.json (hot reload), so it applies to the next request - no restart.
   const setMaxContext = (text: string) => {
     const n = Number(text);
     if (text && n < 1024) {
@@ -231,7 +393,16 @@ export function App({ initial, routerInitial }: { initial: Json; routerInitial?:
             { label: "⇉ Connection", value: router.enabled ? "via Router" : current.name, onSelect: () => go({ name: "providers" }) },
             { label: "≅ Models (/models)", value: `${picker.options.length} items`, onSelect: () => go({ name: "picker" }) },
             { label: "⚙ Settings (for claude)", onSelect: () => go({ name: "settings" }) },
-            { label: "≡ Changelog", onSelect: () => go({ name: "changelog" }) },
+            {
+              label: "✚ Extra (plugins)",
+              value: probe
+                ? probe.ok
+                  ? `${probe.plugins.filter((p) => p.installed && p.enabled).length}/${probe.plugins.length} on`
+                  : "no claude CLI"
+                : "…",
+              onSelect: () => go({ name: "extra" }),
+            },
+            { label: "≡ Changelog", badge: "(NEW)", onSelect: () => go({ name: "changelog" }) },
             { label: "Show current config", onSelect: () => go({ name: "view" }) },
           ]}
         />
@@ -242,7 +413,7 @@ export function App({ initial, routerInitial }: { initial: Json; routerInitial?:
     body = (
       <>
         <Text bold wrap="truncate-end">
-          Select a provider
+          Connection
         </Text>
         <Box marginTop={1}>
           <Menu
@@ -250,6 +421,13 @@ export function App({ initial, routerInitial }: { initial: Json; routerInitial?:
             cursorKey="providers"
             reserved={provChrome.reserved}
             items={[
+              { label: "Tools", section: true, onSelect: () => {} },
+              {
+                label: "Claude Tools Disable",
+                value: deniedTools(cfg).length ? `${deniedTools(cfg).length} off` : undefined,
+                onSelect: () => go({ name: "toolsdeny" }),
+              },
+              { label: "Providers", section: true, onSelect: () => {} },
               ...PROVIDERS.map((p) => ({
                 label: `${p.id === current.id ? "● " : "  "}${p.name}`,
                 value: p.baseUrl || undefined,
@@ -326,12 +504,44 @@ export function App({ initial, routerInitial }: { initial: Json; routerInitial?:
         onAutoMode={toggleAutoMode}
         onMaxContext={setMaxContext}
         onHideLogin={toggleHideLogin}
+        attrOff={isAttributionOff(cfg)}
+        onAttribution={toggleAttribution}
         onSuffix1m={toggleSuffix1m}
+        onTimezone={toggleTimezone}
+        diffSyntax={cfg.syntaxHighlightingDisabled !== true}
+        onDiffSyntax={toggleDiffSyntax}
         onBack={home}
+      />
+    );
+  } else if (screen.name === "extra") {
+    body = probe ? (
+      <ExtraScreen
+        probe={probe}
+        onToggle={toggleExtraPlugin}
+        onRemove={removeExtraPlugin}
+        onConfigure={() => go({ name: "statusline" })}
+        onBack={home}
+      />
+    ) : (
+      <Box flexDirection="column">
+        <Text bold>Extra (plugins)</Text>
+        <Box marginTop={1}>
+          <Text dimColor>Reading Claude Code's plugin registry…</Text>
+        </Box>
+      </Box>
+    );
+  } else if (screen.name === "statusline") {
+    body = (
+      <StatuslineScreen
+        subscription={hasSubscription(env, router)}
+        onSaved={(text) => setStatus({ ok: text.startsWith("✓"), text })}
+        onBack={() => go({ name: "extra" })}
       />
     );
   } else if (screen.name === "changelog") {
     body = <ChangelogScreen onBack={home} />;
+  } else if (screen.name === "toolsdeny") {
+    body = <ToolsDenyScreen cfg={cfg} commit={commit} onBack={() => go({ name: "providers" })} />;
   } else if (screen.name === "tools") {
     body = (
       <ToolsScreen

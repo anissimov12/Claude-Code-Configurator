@@ -10,6 +10,7 @@ import TextInput from "ink-text-input";
 import type { Json } from "../../config";
 import {
   autostartInstalled,
+  isWin,
   installAutostart,
   makeId,
   pickSearchProvider,
@@ -22,7 +23,6 @@ import {
   SEARCH_KINDS,
   startRouter,
   stopRouter,
-  SYSTEM_LOG_FILE,
   type RouterConfig,
   type RouterModels,
   type RouterProvider,
@@ -31,10 +31,14 @@ import {
 } from "../../router";
 import { readPicker, writePicker } from "../data/picker";
 import { routerEnvOff, routerEnvOn, activeOf } from "../data/router";
+import { claudeLogin } from "../data/subscription";
 import { ALIASES } from "../data/providers";
+import { spSummary } from "../data/sp";
 import { Form, type FieldDef } from "../ui/form";
 import { EDIT_HINT, Hint, Menu, NAV_HINT, type MenuItem } from "../ui/menu";
 import { chromeFor, useChrome, useTerminal } from "../ui/terminal";
+import { DesktopScreen } from "./desktop";
+import { SystemPromptScreen } from "./sp";
 import { ToolsScreen } from "./tools";
 
 interface Preset {
@@ -48,7 +52,7 @@ interface Preset {
 const PRESETS: Preset[] = [
   { name: "OpenAI", baseUrl: "https://api.openai.com/v1" },
   { name: "OpenRouter", baseUrl: "https://openrouter.ai/api/v1" },
-  { name: "DeepSeek", baseUrl: "https://api.deepseek.com/v1", model: "deepseek-chat", maxTokens: "8192" },
+  { name: "DeepSeek", baseUrl: "https://api.deepseek.com/v1" },
   { name: "Groq", baseUrl: "https://api.groq.com/openai/v1" },
   { name: "Together", baseUrl: "https://api.together.xyz/v1" },
   { name: "Mistral", baseUrl: "https://api.mistral.ai/v1" },
@@ -64,7 +68,9 @@ type RSub =
   | { n: "presets" }
   | { n: "form"; id: string | null; preset?: Preset }
   | { n: "log" }
+  | { n: "sp" }
   | { n: "tools" }
+  | { n: "desktop" }
   | { n: "search" }
   | { n: "sprovs" }
   | { n: "spresets" }
@@ -74,6 +80,7 @@ const ROUTER_NOTE =
   "Claude Code -> router (127.0.0.1) -> your OpenAI-compatible provider, translated live. " +
   "The active provider is the one the chosen model is bound to (pick it in /model; set the binding in Model list). " +
   "Scale usage: Claude Code sees token usage relative to each model's real context window, so its meter and auto-compact follow the model. " +
+  "Claude via subscription: Claude models (sonnet/opus/haiku/claude-...) go to Anthropic on your own login, untouched; only provider,model rows use the router's providers. " +
   "Restart Claude Code after turning the router on/off.";
 
 function LogScreen({ onBack }: { onBack: () => void }) {
@@ -179,12 +186,19 @@ export function RouterScreen({
       const on: RouterConfig = { ...router, enabled: true };
       const env = routerEnvOn(cfg, on);
       on.backup = env.backup;
+      // env.backupHelper is the settings.json helper token, or the one captured earlier - never empty-overwrite
+      on.backupHelper = env.backupHelper || undefined;
       if (!setRouter(on)) return; // router.json must exist before the process reads it
       if (!commit(env.cfg, "")) {
         setRouter(router); // roll back: settings.json was not touched
         return;
       }
-      installAutostart();
+      /* Router on no longer installs the startup entry by itself - the Autostart row decides it.
+       * "was installed before" = the user turned the row on, or the registry entry already
+       * exists (a choice made through an older build): it stays, re-written for this build's
+       * command; an absent entry stays absent, the router still comes up as a hidden process */
+      const decided = router.autostart ?? autostartInstalled();
+      if (decided) installAutostart();
       const ok = await startRouter(on);
       setAuto(autostartInstalled());
       notify(ok, ok ? "Router on" : "Router did not start: see the log");
@@ -194,7 +208,10 @@ export function RouterScreen({
     run(async () => {
       notify(true, "Stopping router…");
       if (!commit(routerEnvOff(cfg, router), "")) return; // settings first: never leave Claude Code on a dead port
-      setRouter({ ...router, enabled: false, backup: undefined });
+      /* remember the Autostart choice (an existing entry counts as "he wanted it"), then drop
+       * the entry - turning the router back on brings it back for the one who kept it on */
+      const decided = router.autostart ?? autostartInstalled();
+      setRouter({ ...router, enabled: false, backup: undefined, backupHelper: undefined, autostart: decided });
       await stopRouter(router);
       removeAutostart();
       setAuto(false);
@@ -216,8 +233,11 @@ export function RouterScreen({
       }
       await stopRouter(router);
       const env = routerEnvOn(cfg, next);
+      next.backupHelper = env.backupHelper || next.backupHelper; // settings.json keeps its single key path
       if (!setRouter(next) || !commit(env.cfg, "")) return;
+      if (next.autostart ?? autostartInstalled()) installAutostart(); // the launcher must carry the new port
       const ok = await startRouter(next);
+      setAuto(autostartInstalled());
       notify(ok, ok ? `Port: ${port} - restart Claude Code` : "Router did not start: see the log");
     });
 
@@ -226,29 +246,44 @@ export function RouterScreen({
       if (auto) {
         removeAutostart();
         setAuto(false);
-        notify(true, "Autostart: off - removed from Windows startup");
+        setRouter({ ...router, autostart: false }); // his decision, stored so Router on respects it
+        notify(true, `Autostart: off - removed from ${isWin ? "Windows startup" : "the desktop autostart"}`);
       } else {
+        setRouter({ ...router, autostart: true }); // his decision, Router on/off will respect it
         const ok = installAutostart();
         setAuto(autostartInstalled());
-        notify(ok, ok ? "Autostart: on - router starts hidden with Windows" : "Autostart: could not write the startup entry");
+        notify(ok, ok ? `Autostart: on - router starts hidden with ${isWin ? "Windows" : "your desktop session"}` : "Autostart: could not write the startup entry");
       }
+    });
+
+  /* Mixed mode: Claude models ride the user's own subscription through the router, `provider,model`
+   * rows still go to the providers. Needs the Claude login; while the router is on, settings.json is
+   * rewritten at once (no key of ours any more, only the router header), so Claude Code restarts. */
+  const togglePassthrough = () =>
+    run(async () => {
+      const on = !router.claudePassthrough;
+      // macOS keeps the login in the Keychain, which claudeLogin() cannot read: do not block there
+      if (on && process.platform !== "darwin" && !claudeLogin())
+        return notify(false, "No Claude subscription login found - run `claude`, sign in with Pro/Max, then try again");
+      const next: RouterConfig = { ...router, claudePassthrough: on };
+      if (!router.enabled) {
+        if (setRouter(next)) notify(true, `Claude via subscription: ${on ? "on" : "off"} - applies when the router is on`);
+        return;
+      }
+      const env = routerEnvOn(cfg, next);
+      next.backupHelper = env.backupHelper || next.backupHelper;
+      if (!setRouter(next)) return; // router.json first: commit() reads it for the key path
+      if (!commit(env.cfg, "")) {
+        setRouter(router);
+        return;
+      }
+      notify(true, `Claude via subscription: ${on ? "on" : "off"} - restart Claude Code`);
     });
 
   const toggleScale = () => {
     const scaleUsage = !router.scaleUsage;
     if (setRouter({ ...router, scaleUsage }))
       notify(true, `Scale usage to context window: ${scaleUsage ? "on" : "off"} - applies immediately`);
-  };
-
-  const toggleSysLog = () => {
-    const logSystemPrompts = !router.logSystemPrompts;
-    if (setRouter({ ...router, logSystemPrompts }))
-      notify(
-        true,
-        logSystemPrompts
-          ? `Log system prompts: on - ${SYSTEM_LOG_FILE} (applies immediately)`
-          : "Log system prompts: off - applies immediately",
-      );
   };
 
   /* WebSearch hook: search provider form */
@@ -440,12 +475,29 @@ export function RouterScreen({
   }
 
   if (sub.n === "log") return <LogScreen onBack={() => setSub({ n: "home" })} />;
+  if (sub.n === "sp") {
+    // the screen re-reads router.json itself: the router process writes the recorded prompt there
+    return <SystemPromptScreen setRouter={setRouter} notify={notify} onBack={() => setSub({ n: "home" })} />;
+  }
   if (sub.n === "tools") {
     return (
       <ToolsScreen
         router={router}
         setRouter={setRouter}
         notify={notify}
+        onBack={() => setSub({ n: "home" })}
+      />
+    );
+  }
+  if (sub.n === "desktop") {
+    return (
+      <DesktopScreen
+        router={router}
+        setRouter={setRouter}
+        notify={notify}
+        editPort={editPort}
+        setEditPort={setEditPort}
+        applyPort={applyPort}
         onBack={() => setSub({ n: "home" })}
       />
     );
@@ -579,13 +631,6 @@ export function RouterScreen({
         onRight: toggleAuto,
       },
       {
-        label: "Log system prompts",
-        flag: router.logSystemPrompts,
-        onSelect: toggleSysLog,
-        onLeft: toggleSysLog,
-        onRight: toggleSysLog,
-      },
-      {
         label: "Scale usage to context",
         flag: router.scaleUsage,
         onSelect: toggleScale,
@@ -593,7 +638,22 @@ export function RouterScreen({
         onRight: toggleScale,
       },
       {
-        label: "Claude Tools Enable",
+        label: "Claude via subscription",
+        badge: "(NEW)",
+        flag: router.claudePassthrough,
+        value: <Text dimColor>{router.claudePassthrough ? "Claude models use your login" : "all models go to providers"}</Text>,
+        onSelect: togglePassthrough,
+        onLeft: togglePassthrough,
+        onRight: togglePassthrough,
+      },
+      {
+        label: "System Prompt Replacer",
+        badge: "(NEW)",
+        value: <Text dimColor>{spSummary(router)}</Text>,
+        onSelect: () => setSub({ n: "sp" }),
+      },
+      {
+        label: "Claude Tools Hooker",
         badge: "(BETA)",
         value: router.disabledTools.length ? (
           <Text>{router.disabledTools.length} off</Text>
@@ -601,6 +661,16 @@ export function RouterScreen({
           <Text dimColor>all on</Text>
         ),
         onSelect: goTools,
+      },
+      {
+        label: "Claude Desktop Router",
+        badge: "(BETA)",
+        value: router.desktop.enabled ? (
+          <Text>Enable · {router.desktop.aliases.length} models</Text>
+        ) : (
+          <Text dimColor>Disable</Text>
+        ),
+        onSelect: () => setSub({ n: "desktop" }),
       },
       {
         label: "WebSearch Hook",

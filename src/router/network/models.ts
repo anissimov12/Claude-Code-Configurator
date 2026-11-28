@@ -29,6 +29,29 @@ export function readActiveId(): string {
   }
 }
 
+/** `router.active` value while the last chosen model is a real Claude one (passthrough mode) */
+export const ANTHROPIC_ACTIVE = "@anthropic";
+
+/**
+ * Mixed mode: does this request go to Anthropic as it is? Only a bare Claude name qualifies - a
+ * `provider,model` binding or a Desktop fake ID never does - and only while claudePassthrough is on.
+ * The background `haiku` calls (titles, summaries) are not a choice of their own: they follow the
+ * model chosen last, so they pass through only when that was a Claude one (or nothing was chosen yet) -
+ * unless the request is the main thread's (`mainThread`: it carries tools, which a title/summary call
+ * never does): a person who picked Haiku in /model gets Haiku, not the provider's haiku slot.
+ */
+export function isPassthrough(cfg: RouterConfig, incoming: string, last = lastProvider, mainThread = false): boolean {
+  if (!cfg.claudePassthrough) return false;
+  const raw = incoming.trim().replace(/\[1m\]$/i, "");
+  if (!raw || raw.includes(",")) return false;
+  const lower = raw.toLowerCase();
+  if (!(lower.startsWith("claude") || ALIAS_KEYS.some((k) => lower === k))) return false;
+  // a Claude Desktop fake claude-<hash> ID stands for a provider model
+  if (cfg.desktop.aliases.some((a) => [a.id, ...(a.ids ?? [])].some((x) => x.toLowerCase() === lower))) return false;
+  if (lower.includes("haiku")) return mainThread || last === "" || last === ANTHROPIC_ACTIVE;
+  return true;
+}
+
 export const modelNames = (p: RouterProvider) =>
   [p.models.model, ...ALIAS_KEYS.map((k) => p.models[k])].filter(Boolean);
 

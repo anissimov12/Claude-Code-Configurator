@@ -10,4 +10,6 @@ export interface ToolEntry {
   hint: string;
   /** rough size of the definition (description + schema, chars / 4); 0 = not seen yet */
   tokens: number;
+  /** belongs to the "Disabling is not recommended" section: without it the model is stuck */
+  noDisable?: boolean;
 }

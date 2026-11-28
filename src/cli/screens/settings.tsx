@@ -2,7 +2,7 @@
 .  Please preserve the attribution   .
 .      github.com/anissimov12       */
 
-/* src/cli/screens/settings.tsx (permission modes, privacy flags, 1M suffix, max context, numerics) */
+/* src/cli/screens/settings.tsx (permission modes, privacy flags, attribution watermarks, 1M suffix, max context, numerics) */
 
 import { useState } from "react";
 import { Box, Text, useInput } from "ink";
@@ -14,7 +14,7 @@ import {
   isOn,
   modeLabel,
   NUM_SETTINGS,
-  PRIVACY_KEYS,
+  PRIVACY_FLAGS,
   type DefaultMode,
 } from "../data/settings";
 import { EDIT_HINT, Hint, Menu, type MenuItem } from "../ui/menu";
@@ -31,6 +31,11 @@ export function Settings({
   onMaxContext,
   onHideLogin,
   onSuffix1m,
+  attrOff,
+  onAttribution,
+  onTimezone,
+  diffSyntax,
+  onDiffSyntax,
   onBack,
 }: {
   env: Env;
@@ -43,6 +48,11 @@ export function Settings({
   onMaxContext: (text: string) => void;
   onHideLogin: () => void;
   onSuffix1m: () => void;
+  attrOff: boolean;
+  onAttribution: () => void;
+  onTimezone: () => void;
+  diffSyntax: boolean;
+  onDiffSyntax: () => void;
   onBack: () => void;
 }) {
   const [editing, setEditing] = useState<string | null>(null);
@@ -65,25 +75,63 @@ export function Settings({
     { isActive: editing !== null },
   );
 
-  const allPrivate = PRIVACY_KEYS.every((k) => isOn(env, k));
+  /* a flag counts as set when it carries its disable value: "1" normally, "0" for an off-style
+   * one (CLAUDE_CODE_ATTRIBUTION_HEADER=0) */
+  const privateOf = (f: { key: string; off?: string }) =>
+    f.off ? env[f.key] === f.off : isOn(env, f.key);
+  const allPrivate = PRIVACY_FLAGS.every(privateOf);
+
+  /* a flag counts as set when it carries its disable value: "1" normally, "0" for an off-style
+   * one (CLAUDE_CODE_ATTRIBUTION_HEADER=0) */
+  const flagToggle = (s: (typeof BOOL_SETTINGS)[number]): MenuItem => {
+    const value = s.off ?? "1"; // an off-style flag is written as its value (e.g. "0"), not deleted
+    const on = s.off ? env[s.key] === s.off : isOn(env, s.key);
+    const toggle = () => apply({ [s.key]: on ? null : value }, `${s.label}: ${on ? "off" : "on"}`);
+    return { label: s.label, flag: on, onSelect: toggle, onLeft: toggle, onRight: toggle };
+  };
+  const priv = BOOL_SETTINGS.filter((s) => s.privacy);
+  const rest = BOOL_SETTINGS.filter((s) => !s.privacy);
 
   const items: MenuItem[] = [
+    { label: "Privacy", section: true, onSelect: () => {} },
     {
       label: "Privacy: disable everything",
       flag: allPrivate,
       onSelect: () =>
         apply(
-          Object.fromEntries(PRIVACY_KEYS.map((k) => [k, allPrivate ? null : "1"])),
+          Object.fromEntries(
+            PRIVACY_FLAGS.map((f) => [f.key, allPrivate ? null : (f.off ?? "1")]),
+          ),
           allPrivate
             ? "Telemetry and traffic enabled"
             : "Telemetry, reports and extra traffic disabled",
         ),
     },
-    ...BOOL_SETTINGS.map((s): MenuItem => {
-      const on = isOn(env, s.key);
-      const toggle = () => apply({ [s.key]: on ? null : "1" }, `${s.label}: ${on ? "off" : "on"}`);
-      return { label: s.label, flag: on, onSelect: toggle, onLeft: toggle, onRight: toggle };
-    }),
+    ...priv.map(flagToggle),
+    {
+      label: "Disable Claude attribution",
+      flag: attrOff,
+      onSelect: onAttribution,
+      onLeft: onAttribution,
+      onRight: onAttribution,
+    },
+    {
+      label: "Time zone from IP",
+      flag: Boolean(env.TZ),
+      value: env.TZ ? <Text>{env.TZ}</Text> : undefined,
+      onSelect: onTimezone,
+      onLeft: onTimezone,
+      onRight: onTimezone,
+    },
+    { label: "Interface", section: true, onSelect: () => {} },
+    ...rest.map(flagToggle),
+    {
+      label: "Diffs syntax highlighting",
+      flag: diffSyntax,
+      onSelect: onDiffSyntax,
+      onLeft: onDiffSyntax,
+      onRight: onDiffSyntax,
+    },
     {
       label: "Hide “Not logged in” notice",
       flag: router.hideLogin,
@@ -93,15 +141,14 @@ export function Settings({
     },
     {
       label: "1M suffix in /model",
-      badge: "(BETA)",
       flag: router.suffix1m,
       onSelect: onSuffix1m,
       onLeft: onSuffix1m,
       onRight: onSuffix1m,
     },
+    { label: "Permissions", section: true, onSelect: () => {} },
     {
       label: "Disable auto mode",
-      badge: "(NEW)",
       flag: autoModeOff,
       onSelect: onAutoMode,
       onLeft: onAutoMode,
@@ -109,7 +156,6 @@ export function Settings({
     },
     {
       label: "Default permission mode",
-      badge: "(NEW)",
       value: mode ? (
         <Text>{modeLabel(mode)}</Text>
       ) : (
@@ -119,6 +165,7 @@ export function Settings({
       onLeft: () => onMode(-1),
       onRight: () => onMode(1),
     },
+    { label: "Limits", section: true, onSelect: () => {} },
     {
       label: "Max context, all models",
       value:

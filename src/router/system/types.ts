@@ -43,6 +43,41 @@ export interface RouterProvider {
   sampling?: Record<string, ModelSampling>;
 }
 
+/** one fake model ID of the Claude Desktop mode: it stands for a real model of a provider */
+export interface DesktopAlias {
+  /** the fake model ID the user types into Claude Code Desktop: claude-<hash> */
+  id: string;
+  /** ids this row carried before its pair was edited (the hash follows the pair). Claude Desktop
+   *  keeps the ID once written into its Model list, so they still resolve - to this row now. */
+  ids?: string[];
+  /** id of the router provider the real model lives on */
+  provider: string;
+  /** the real model ID of that provider */
+  model: string;
+}
+
+/** (BETA) Claude Desktop Router: fake "claude-..." model IDs the router resolves back */
+export interface DesktopConfig {
+  enabled: boolean;
+  aliases: DesktopAlias[];
+}
+
+/**
+ * System Prompt hook: when on, the router replaces the system prompt Claude Code sends with
+ * one of ours - the shortened Lean version, or the text typed into "Edit System Prompt" (both
+ * texts live in src/config.ts; a source run may pick up the author's copies from the project
+ * root). The router records what Claude Code really sends regardless of the hook, so the editor
+ * can start from the live prompt.
+ */
+export interface SystemPromptConfig {
+  /** off = Claude Code's own prompt passes through untouched */
+  enabled: boolean;
+  /** on = send the Lean version; off = send `custom` */
+  useLean: boolean;
+  /** the prompt edited in "Edit System Prompt" ("" = nothing saved yet) */
+  custom: string;
+}
+
 export interface RouterConfig {
   enabled: boolean;
   port: number;
@@ -52,8 +87,17 @@ export interface RouterConfig {
   scaleUsage: boolean;
   /** hard cap on the context window of every model, in tokens (0 = no cap) */
   maxContext: number;
+  /** Claude models (bare `sonnet`/`opus`/`haiku`/`claude-...` names, no `provider,` binding) go to
+   *  Anthropic untouched, on the user's own subscription login; `provider,model` rows still go to the
+   *  providers. Needs the login: settings.json then carries no router key, only the x-ccfg-token header. */
+  claudePassthrough: boolean;
+  /** where passthrough requests go ("" = https://api.anthropic.com) */
+  anthropicUrl?: string;
   /** keep an apiKeyHelper in settings.json so Claude Code does not nag "Not logged in" */
   hideLogin: boolean;
+  /** Windows autostart choice as the user left it in the Autostart row (undefined = never decided);
+   *  router on/off respects it, so toggling the router no longer overwrites the row's setting */
+  autostart?: boolean;
   /** (Beta) add [1m] to bound models in /model: Claude Code then shows the real window */
   suffix1m: boolean;
   /** write the full system prompt of every Claude Code request to system-prompts.log */
@@ -64,7 +108,16 @@ export interface RouterConfig {
   ignoreMcp: boolean;
   /** WebSearch hook: Claude Code's web_search server-tool calls are answered via a search provider */
   webSearch: WebSearchConfig;
+  /** (BETA) Claude Desktop Router: model IDs of the form claude-<hash> the router resolves back */
+  desktop: DesktopConfig;
+  /** System Prompt hook: replace Claude Code's system prompt with ours */
+  systemPrompt: SystemPromptConfig;
+  /** the last system prompt Claude Code actually sent (the editor starts from it) */
+  lastSeenSystemPrompt?: string;
   providers: RouterProvider[];
   /** settings.json env values that were replaced while the router is on */
   backup?: Record<string, string>;
+  /** the apiKeyHelper token settings.json carried when the router took over (""/absent = none);
+   *  turning the router off hands it back, so hiding the login notice never loses the provider key */
+  backupHelper?: string;
 }

@@ -7,7 +7,6 @@
 import { useState } from "react";
 import { Box, Text } from "ink";
 import {
-  fetchContextWindow,
   knownContext,
   readActiveId,
   type ModelSampling,
@@ -15,6 +14,7 @@ import {
   type RouterProvider,
 } from "../../router";
 import { describeRow, fmtTokens, provLabel, splitModel, strip1m, type PickerEntry } from "../data/picker";
+import { ModelFetchScreen, type FetchChoice } from "./modelfetch";
 import { Form, type FieldDef, type FormAction } from "../ui/form";
 import { Hint, Menu, MOVE_HINT, NAV_HINT, type MenuItem } from "../ui/menu";
 import { chromeFor, clampIndex, stickyCursor, textRows, useChrome, useTerminal } from "../ui/terminal";
@@ -50,6 +50,10 @@ export function PickerScreen({
   onBack: () => void;
 }) {
   const [edit, setEdit] = useState<{ index: number | null; mode?: "sampling" } | null>(null);
+  // the fetch-models screen (+ Add model opens it first, when there are providers)
+  const [fetching, setFetching] = useState(false);
+  // what the picked model prefills in the editor (null = a blank row)
+  const [pre, setPre] = useState<FetchChoice | null>(null);
   // "Change position": index of the entry being moved (null = browsing the list)
   const [move, setMove] = useState<number | null>(null);
   // where the moving entry would land - the current cursor in move mode
@@ -59,17 +63,49 @@ export function PickerScreen({
   const chrome = useChrome();
   const providers = router.providers;
   const bindable = bind && providers.length > 0;
+  const activeP =
+    providers.find((p) => p.id === readActiveId()) ??
+    providers.find((p) => p.id === router.active) ??
+    providers[0];
+
+  // + Add model opens the fetch screen first (with the last chosen provider); without
+  // providers there is nothing to fetch, so the editor opens as before
+  if (fetching && bindable) {
+    return (
+      <ModelFetchScreen
+        providers={providers}
+        initialPid={activeP?.id ?? ""}
+        has={(pid, id) =>
+          options.some((o) => {
+            const s = splitModel(o.model, providers); // s.id carries no [1m]
+            return s.provider?.id === pid && s.id === id;
+          })
+        }
+        onPick={(c) => {
+          setPre(c);
+          setFetching(false);
+          setEdit({ index: null });
+        }}
+        onBack={() => setFetching(false)}
+      />
+    );
+  }
 
   if (edit) {
     const idx = edit.index;
     const cur = idx === null ? undefined : options[idx];
-    const close = () => setEdit(null);
+    const close = () => {
+      setEdit(null);
+      setPre(null); // a prefetched model is prefilled once - a new row starts blank
+    };
 
-    const sp = cur ? splitModel(cur.model, bindable ? providers : []) : { id: "", provider: undefined };
-    const activeP =
-      providers.find((p) => p.id === readActiveId()) ??
-      providers.find((p) => p.id === router.active) ??
-      providers[0];
+    // a fetch pick prefills provider, model ID, label and the probed context window
+    const preProv = pre ? providers.find((p) => p.id === pre.pid) : undefined;
+    const sp = cur
+      ? splitModel(cur.model, bindable ? providers : [])
+      : pre && preProv
+        ? { id: pre.modelId, provider: bindable ? preProv : undefined }
+        : { id: "", provider: undefined };
     const defProv = bindable ? (sp.provider ?? activeP) : undefined;
     const provNames = bindable ? providers.map((p) => provLabel(p, providers)) : [currentName];
 
@@ -184,22 +220,7 @@ export function PickerScreen({
           close();
         },
       },
-      ...(bindable
-        ? [
-            {
-              label: "⟳ Ask provider for context window",
-              run: async (v: Record<string, string>, set: (k: string, val: string) => void) => {
-                const prov = pick(v);
-                const id = prov ? bare(v, prov) : "";
-                if (!prov || !id) return "Specify the model and the provider first";
-                const n = await fetchContextWindow(prov, id);
-                if (!n) return "The provider does not report it: enter the number by hand";
-                set("context", String(n));
-              },
-            } satisfies FormAction,
-          ]
-        : []),
-      ...(idx !== null && bindable
+      ...(bindable && idx !== null
         ? [
             {
               // manual Temperature / Top P / Top K for this model (router.json)
@@ -247,9 +268,9 @@ export function PickerScreen({
         fields={fields}
         initial={{
           model: sp.id,
-          label: cur?.label ?? "",
+          label: cur?.label ?? (pre?.label || ""),
           provider: bindable ? (defProv ? provLabel(defProv, providers) : "") : currentName,
-          context: defProv?.contexts[sp.id] ?? "",
+          context: defProv?.contexts[sp.id] ?? (pre?.context ? String(pre.context) : ""),
         }}
         onBack={close}
         actions={actions}
@@ -316,7 +337,7 @@ export function PickerScreen({
           value: rowValue(o),
           onSelect: () => setEdit({ index: i }),
         })),
-        { label: "+ Add model", onSelect: () => setEdit({ index: null }) },
+        { label: "+ Add model", onSelect: () => (bindable ? setFetching(true) : setEdit({ index: null })) },
         ...(importable.length
           ? [
               {

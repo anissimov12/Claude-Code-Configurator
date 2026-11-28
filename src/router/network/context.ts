@@ -2,6 +2,8 @@
 .  Please preserve the attribution   .
 .      github.com/anissimov12       */
 
+import { readFileSync, renameSync, writeFileSync } from "node:fs";
+import { FACTORS_FILE } from "../system/paths";
 import { loadRouter, saveRouter } from "../system/config";
 import type { RouterConfig, RouterProvider } from "../system/types";
 
@@ -19,6 +21,7 @@ export const nativeFor = (incoming: string, req: Request) =>
   /\[1m\]\s*$/i.test(incoming) || /context-1m/i.test(req.headers.get("anthropic-beta") ?? "")
     ? NATIVE_WINDOW_1M
     : NATIVE_WINDOW;
+
 
 export const CTX_FIELDS = [
   "context_length",
@@ -49,9 +52,68 @@ export function pickNumber(o: any, depth = 0): number {
 
 export const isLocalUrl = (u: string) => /^https?:\/\/(localhost|127\.|\[::1\])/i.test(u);
 
+/** the /models endpoint of a provider (the base URL without /chat/completions) */
+export const modelsEndpoint = (p: RouterProvider) =>
+  p.baseUrl.trim().replace(/\/+$/, "").replace(/\/chat\/completions$/i, "");
+
+/** the items of a /models answer, whatever shape the provider uses */
+export function modelItems(list: any): any[] {
+  if (Array.isArray(list?.data)) return list.data;
+  if (Array.isArray(list?.models)) return list.models;
+  if (Array.isArray(list)) return list;
+  return [];
+}
+
+/** the model ID of one /models item */
+export const modelItemId = (m: any) =>
+  String(m?.id ?? m?.name ?? m?.model ?? "")
+    .replace(/^models\//, "")
+    .trim();
+
+/**
+ * Every model the provider offers (ID + pretty name when it gives one). null means the
+ * provider refused or did not answer: an empty [] means it answered with nothing loaded.
+ * The two are different states - a UI must not hide a provider that refused.
+ * One retry: hosted providers (OpenRouter in particular) answer a first knock with a 403
+ * bot-check or a 5xx now and then; without the retry that reads as "this provider has no
+ * models" and its rows never load.
+ */
+export async function fetchModelRows(p: RouterProvider): Promise<{ id: string; label?: string }[] | null> {
+  const base = modelsEndpoint(p);
+  if (!base) return null;
+  const headers: Record<string, string> = {};
+  if (p.apiKey) headers.authorization = `Bearer ${p.apiKey}`;
+  const once = async (): Promise<{ id: string; label?: string }[] | null> => {
+    try {
+      // big catalogs (OpenRouter lists hundreds of models) do not fit into 8 s on a slow link
+      const r = await fetch(`${base}/models`, { headers, signal: AbortSignal.timeout(15_000) });
+      if (!r.ok) return null;
+      const out: { id: string; label?: string }[] = [];
+      for (const m of modelItems(await r.json())) {
+        const id = modelItemId(m);
+        if (!id || out.some((x) => x.id === id)) continue;
+        const nm = typeof m?.name === "string" ? m.name.trim() : "";
+        out.push({ id, label: nm && nm !== id ? nm : undefined });
+      }
+      return out;
+    } catch {
+      return null;
+    }
+  };
+  const first = await once();
+  if (first) return first;
+  await new Promise((r) => setTimeout(r, 500));
+  return await once();
+}
+
+/** every model ID the provider offers; empty when it does not answer /models */
+export async function fetchModelList(p: RouterProvider): Promise<string[]> {
+  return (await fetchModelRows(p))?.map((m) => m.id) ?? [];
+}
+
 /** Asks the provider for the model's context window. 0 = it does not say. */
 export async function fetchContextWindow(p: RouterProvider, model: string): Promise<number> {
-  const base = p.baseUrl.trim().replace(/\/+$/, "").replace(/\/chat\/completions$/i, "");
+  const base = modelsEndpoint(p);
   if (!base || !model) return 0;
   const headers: Record<string, string> = {};
   if (p.apiKey) headers.authorization = `Bearer ${p.apiKey}`;
@@ -67,19 +129,16 @@ export async function fetchContextWindow(p: RouterProvider, model: string): Prom
   };
 
   const list: any = await get(`${base}/models`);
-  const items: any[] = Array.isArray(list?.data)
-    ? list.data
-    : Array.isArray(list?.models)
-      ? list.models
-      : Array.isArray(list)
-        ? list
-        : [];
+  const items: any[] = modelItems(list);
   const hit = items.find((m) =>
     [m?.id, m?.name, m?.model].some((x) => x === model || x === `models/${model}`),
   );
   let n = pickNumber(hit);
   if (n) return n;
-  n = pickNumber(await get(`${base}/models/${encodeURI(model)}`));
+  // encodeURIComponent, not encodeURI: provider IDs carry slashes (OpenRouter
+  // "deepseek/deepseek-chat"), and encodeURI leaves them - the probe would address a path
+  // segment that does not exist and every such model would report no window
+  n = pickNumber(await get(`${base}/models/${encodeURIComponent(model)}`));
   if (n) return n;
   if (isLocalUrl(base)) {
     let origin = "";
@@ -87,7 +146,7 @@ export async function fetchContextWindow(p: RouterProvider, model: string): Prom
       origin = new URL(base).origin;
     } catch {}
     if (origin) {
-      n = pickNumber(await get(`${origin}/api/v0/models/${encodeURI(model)}`)); // LM Studio
+      n = pickNumber(await get(`${origin}/api/v0/models/${encodeURIComponent(model)}`)); // LM Studio
       if (n) return n;
       try {
         const r = await fetch(`${origin}/api/show`, { // Ollama
@@ -188,3 +247,119 @@ export const capWindow = (w: number, cfg: Pick<RouterConfig, "maxContext">) =>
   cfg.maxContext > 0 ? (w > 0 ? Math.min(w, cfg.maxContext) : cfg.maxContext) : w;
 export const scaleFor = (window: number, native = NATIVE_WINDOW) => (window > 0 ? native / window : 1);
 export const scaleTok = (n: number, k: number) => (k === 1 || n <= 0 ? n : Math.max(1, Math.round(n * k)));
+
+/* GET /v1/context: the live context view for the plugins (the statusline plugin in
+ * ccfg's marketplace preview reads it every step). One slot: what the last real /v1/messages
+ * request left in the model's window — recorded the moment the request is understood (its
+ * binding, the real capped window, the scale its Claude-scale figures ride on, the router's
+ * own estimate of what it will send), and when it ends the provider's actual figures join
+ * the same record. While the request is in flight only the estimate is there; when it ends,
+ * the real ones. The figures here ride the provider's own units — real tokens, not the ones
+ * Claude Code sees through the scale — and `incoming` is kept beside the resolved name so a
+ * caller can match the record to its own step the way the log tags are matched.
+ * Concurrent requests (a background haiku call landing inside a main step) overwrite the
+ * slot: best effort, the callers check `incoming` before they trust the fill. */
+export interface ServedRec {
+  seq: number; // total arrival order (Date.now() can tie on the ms)
+  at: number; // epoch of its arrival
+  incoming: string; // the model name Claude Code sent it as
+  provider: string;
+  model: string; // what the name resolved to
+  window: number; // capped real window (0 = never resolved one)
+  k: number; // the scale actually applied to Claude's figures (1 = Scale usage off)
+  est: number; // what it is estimated to send (real units, riding the learned tokenizer factor)
+  estRaw: number; // the same before the factor - kept for learning it (not exposed by /v1/context)
+  in: number; // provider's actual input tokens (0 = not reported, or still in flight)
+  out: number;
+  done: boolean; // the request ended and its figures landed
+}
+let served: ServedRec | null = null;
+let seqN = 0;
+
+/* Learned chars→tokens factor per model. The body estimate (stringify length / 4) rides a
+ * different tokenizer than the provider actually pays, and the gap is not a constant: a
+ * history full of escaped-JSON tool payloads inflates the char count far more than it
+ * inflates real tokens, so publishing the raw estimate made the in-flight figures disagree
+ * with the provider's done ones by up to 2x — and every consumer (the log, /v1/context,
+ * count_tokens, the plugins that snap to them) swung between the two at every snap.
+ * Each completed request teaches its ratio (the provider's real input over the estimate it
+ * actually rode — corrected or not, the EMA stays self-consistent), clamped and smoothed,
+ * and every later estimate for that model rides the factor. Persisted to tok-factors.json
+ * (atomic .tmp → rename like the other data files) so a restart wakes with what was learned,
+ * but writes are throttled: one learning lands per completed request, and saving each of
+ * them would rewrite the file every step for a figure worth 0.1% — 30 s between writes
+ * keeps it off the request path entirely. */
+const tokFactors = new Map<string, number>();
+try {
+  const j: any = JSON.parse(readFileSync(FACTORS_FILE, "utf8"));
+  if (j && typeof j === "object")
+    for (const [k, v] of Object.entries(j)) {
+      const n = Number(v);
+      if (k && Number.isFinite(n) && n > 0) tokFactors.set(k, n);
+    }
+} catch {}
+let facSaved = 0;
+function saveFactors() {
+  const now = Date.now();
+  if (now - facSaved < 30_000) return;
+  try {
+    // no mode 0600 here (Windows chmod is a no-op anyway): the file holds tokenizer ratios, not secrets
+    writeFileSync(FACTORS_FILE + ".tmp", JSON.stringify(Object.fromEntries(tokFactors), null, 2) + "\n");
+    renameSync(FACTORS_FILE + ".tmp", FACTORS_FILE);
+    facSaved = now;
+  } catch {}
+}
+export const factorFor = (pId: string, model: string) => tokFactors.get(`${pId},${ctxKey(model)}`) ?? 1;
+function learnFactor(pId: string, model: string, estUsed: number, realIn: number) {
+  if (!(estUsed > 100) || !(realIn > 0)) return;
+  const key = `${pId},${ctxKey(model)}`;
+  const obs = Math.min(5, Math.max(0.2, realIn / estUsed));
+  tokFactors.set(key, obs * 0.7 + (tokFactors.get(key) ?? 1) * 0.3);
+  saveFactors();
+}
+
+/** the request is understood and about to go upstream (the handler calls this): the slot
+ * becomes its record; `window`/`k` are what the Claude-scale figures ride on (0/1 when
+ * Scale usage is off) — the view keeps the real window known so far regardless, and
+ * returns the record's own handle so the request can close itself even once replaced */
+export function noteArrival(
+  cfg: RouterConfig,
+  p: RouterProvider,
+  incoming: string,
+  model: string,
+  window: number,
+  k: number,
+  estRaw: number,
+  est: number,
+): ServedRec {
+  const known = cfg.scaleUsage ? window : capWindow(knownContext(p, model), cfg);
+  served = {
+    seq: ++seqN,
+    at: Date.now(),
+    incoming,
+    provider: p.id,
+    model,
+    window: known,
+    k: cfg.scaleUsage ? k : 1,
+    est,
+    estRaw,
+    in: 0,
+    out: 0,
+    done: false,
+  };
+  return served;
+}
+
+/** its actual token figures, as the request ends (0 in = the provider did not report);
+ * they land on the record the arrival returned — the exact handle, so a record replaced
+ * in the slot (or sharing the model name with the live one) still closes itself honestly */
+export function noteCompletion(rec: ServedRec, inTokens: number, outTokens: number) {
+  learnFactor(rec.provider, rec.model, rec.estRaw, inTokens); // the done figures calibrate the estimate of the next one
+  rec.in = inTokens;
+  rec.out = outTokens;
+  rec.done = true;
+}
+
+export function contextView() {
+  return served;
+}

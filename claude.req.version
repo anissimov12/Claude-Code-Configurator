@@ -1,3 +1,3 @@
-min v2.1.242 => max v2.1.296
+min v2.1.242 => max v2.1.318
 v2.1.242: added modelPicker option on .claude.json + version on which this program was tested
 v2.1.296: latest support version (tools desctiption, and some parameters maybe has diffs from v2.1.242)
