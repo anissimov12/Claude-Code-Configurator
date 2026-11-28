@@ -61,6 +61,24 @@ Extra plugins are built for the **Claude Code CLI (terminal)**, where both work 
 
 ## Install
 
+### One-line installer (compiled binary, no Node/Bun needed)
+
+Downloads the binary for your OS/CPU and the plugins from the **latest GitHub release**, checks the SHA-256 and puts them in `~/.ccfg` (`%USERPROFILE%\.ccfg` on Windows), adding `bin` to your PATH. Re-run it to update.
+
+```bash
+# Linux, macOS
+curl -fsSL https://raw.githubusercontent.com/anissimov12/Claude-Code-Configurator/master/scripts/install.sh | sh
+```
+
+```powershell
+# Windows (PowerShell 5.1+)
+irm https://raw.githubusercontent.com/anissimov12/Claude-Code-Configurator/master/scripts/install.ps1 | iex
+```
+
+Builds: Linux x64 / arm64 (glibc and musl), macOS x64 / arm64, Windows x64 / arm64, plus `-baseline` x64 builds for CPUs without AVX2 (picked automatically where the CPU can be asked). Options are environment variables: `CCFG_VERSION` (a release instead of the latest), `CCFG_HOME` (install folder), `CCFG_BASELINE=1`, `CCFG_NO_MODIFY_PATH=1`, `CCFG_BASE_URL` (a mirror). To uninstall, delete the install folder and the PATH line.
+
+Releases are built by `.github/workflows/release.yml` when a `vX.Y.Z` tag is pushed (the tag must equal `version` in `package.json` and `APP_VERSION` in `src/config.ts`).
+
 ### Node Package Manager
 
 ```bash

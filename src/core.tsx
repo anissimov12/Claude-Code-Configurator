@@ -1,5 +1,7 @@
 #!/usr/bin/env bun
 
+/* meow.. oh hi! */
+
 /*   Copyright (C) 2026 myryafka     .
 .  Please preserve the attribution   .
 .      github.com/anissimov12       */
