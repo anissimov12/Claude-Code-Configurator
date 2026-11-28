@@ -112,7 +112,7 @@ function writeDesktopEntry(): boolean {
       "[Desktop Entry]",
       "Type=Application",
       "Name=Claude Config Router",
-      "Comment=Local Anthropic -> OpenAI router for Claude Code (headless)",
+      "Comment=Claude Config Router.",
       `Exec=${desktopExec(selfCommand())}`,
       "Terminal=false",
       "NoDisplay=true",

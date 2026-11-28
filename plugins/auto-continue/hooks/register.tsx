@@ -8,9 +8,12 @@ import type { Register, EngineInterface } from 'claude-code'
 // English on every surface: the contract must read the same for any model — local or cloud,
 // any locale — the way the tools and system prompt of Claude Code always read English.
 const PROMPT =
-  'auto-continue: If you have truly completed your task, at the users last prompt—enter -IM_END- and nothing else; ' +
-  'if you havent finished—finish it. At the end of the next cycle, auto-continue ' +
-  'will check on you using the same prompt, expecting to see -IM_END-; once it sees it, it will stop running.'
+  'auto-continue: This message is NOT from the user. It is an automatic check from the auto-continue plugin, ' +
+  'sent because your turn just ended without the closing marker. ' +
+  "If you have fully completed the user's last request, reply with -IM_END- and nothing else. " +
+  "If you have not finished, do not explain or ask - continue working on the user's last request right now " +
+  '(call tools, write the code) and finish it. When your turn ends again, auto-continue will repeat this check ' +
+  'and expect -IM_END- at the very end of your answer; once it sees it, the check stops.'
 
 // -IM_END- as the last token: a code fence, quotes and trailing punctuation
 // after it do not hide it.

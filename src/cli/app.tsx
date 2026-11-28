@@ -303,7 +303,9 @@ export function App({ initial, routerInitial }: { initial: Json; routerInitial?:
       setStatus({ ok: false, text: `✗ ${p.enabled ? "Disable" : "Enable"} failed: ${r.text}` });
       return;
     }
-    if (p.enabled && p.stale) {
+    // p.enabled is the state BEFORE the toggle: re-pin only when switching a stale plugin ON;
+    // switching it off must stay off (a reinstall would turn it back on)
+    if (!p.enabled && p.stale) {
       const src = probe?.sourcePath ?? marketplaceSource(pluginsRoot());
       const rp = await reinstallMarketplace(src);
       const ri = rp.ok ? await installPlugin(p.id, src) : null;
@@ -332,7 +334,7 @@ export function App({ initial, routerInitial }: { initial: Json; routerInitial?:
     }
     setStatus({
       ok: true,
-      text: `✓ ${p.name} deleted${r.removedMarketplace ? " (marketplace removed with it)" : ""} - restart Claude Code`,
+      text: `✓ ${p.name} deleted${r.removedMarketplace ? " (marketplace removed with it)" : ""} - restart Claude Code${r.text ? ` (warning: ${r.text})` : ""}`,
     });
     await reprobe();
   });

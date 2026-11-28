@@ -64,8 +64,9 @@ export function catalogPlugins(root = pluginsRoot()): { name: string; descriptio
 
 /**
  * The marketplace path to hand Claude Code. A file source declared by absolute path stays valid
- * after `npm update` deletes the old package folder, so the self-heal (the Extra screen re-adds
- * the marketplace when its files are there) is what carries version updates — Claude Code's own
+ * after `npm update` deletes the old package folder, so the re-pin (Extra marks such a plugin
+ * "from an older ccfg folder"; switching it on re-adds the marketplace from this build's files —
+ * it is user-triggered, not automatic) is what carries version updates — Claude Code's own
  * `marketplace update` cannot re-resolve a deleted path. git-checkout users keep working paths. */
 export function declaredSourcePath(root = pluginsRoot()): string | null {
   try {
@@ -219,7 +220,7 @@ export async function probePlugins(root = pluginsRoot()): Promise<Probe> {
       readFromFolder: e.readFromFolder ?? "",
     }));
   // the marketplace declaration is its own registry fact: plugin list proves it only indirectly
-  const mks = parseJson(mkRun.text) as { name: string }[] | null;
+  const mks = mkRun.json as { name: string }[] | null; // stdout only: stderr warnings must not break the parse
   const added = Array.isArray(mks) && mks.some((x) => x.name === MARKETPLACE);
   // readFromFolder names each plugin's own source folder (under root) — a different path is a
   // marketplace this build no longer owns (an npm update deleted the folder it declared)
@@ -301,5 +302,8 @@ export async function removePlugin(id: string, lastOfMarketplace: boolean): Prom
   if (!outcome(r)) return { ok: false, text: failText(r), removedMarketplace: false };
   if (!lastOfMarketplace) return { ok: true, text: "", removedMarketplace: false };
   const m = await cli(["plugin", "marketplace", "remove", MARKETPLACE, "--json"]);
-  return { ok: outcome(m), text: failText(m), removedMarketplace: true };
+  // the plugin is already gone: a failed marketplace removal is a warning, not a failed delete
+  return outcome(m)
+    ? { ok: true, text: "", removedMarketplace: true }
+    : { ok: true, text: `marketplace not removed: ${failText(m)}`, removedMarketplace: false };
 }
