@@ -6,7 +6,9 @@ const fmt = (n: number) =>
   n >= 1_000_000
     ? `${Math.round(n / 10_000) / 100}M`
     : n >= 1_000
-    ? `${Math.round(n / 100) / 10}k`
+    ? Math.round(n / 100) / 10 >= 1000
+      ? '1M'
+      : `${Math.round(n / 100) / 10}k`
     : `${n}`
 
 const usageAtom = atom({ plugin: 'statusline', key: 'usage' } as const, null)
@@ -22,8 +24,8 @@ const viewValue = derive([usageAtom, limitsAtom, modelAtom], (usage, limits, mod
 // mtime on every draw, so a change lands without restarting Claude Code. STATUSLINE_FILE (env)
 // points it elsewhere for tests. A missing file / key means the default: everything on.
 type WindowPick = 'five_hour' | 'seven_day' | 'both'
-type Line = { context: boolean; usage: boolean; usageWindow: WindowPick; model: boolean }
-const DEFAULT_LINE: Line = { context: true, usage: true, usageWindow: 'five_hour', model: true }
+type Line = { context: boolean; usage: boolean; usageWindow: WindowPick; model: boolean; hideHints: boolean }
+const DEFAULT_LINE: Line = { context: true, usage: true, usageWindow: 'five_hour', model: true, hideHints: false }
 let line: Line = DEFAULT_LINE
 let lineSeen = -1
 
@@ -31,15 +33,37 @@ let lineSeen = -1
 // is spelled out at its call site; this only unwraps the answer.
 const envVal = (v: string | { value?: string } | undefined): string => (typeof v === 'string' ? v : v?.value) || ''
 
-const loadLine = async ($: EngineInterface): Promise<Line> => {
+// A draw happens on every keystroke / spinner tick, so a draw does NO file reads: the config (statusline.json,
+// router.json, router.active, settings.json) is loaded once, and a 500 ms poll (`pollConfig`, below) re-reads
+// what changed by mtime and asks for a redraw. A toggle in ccfg therefore lands within the poll period, with
+// no keystroke needed, and the draw path stays free of host calls. Each loader below runs one at a time: a
+// caller that arrives while it reads waits for that read. They are spelled out one by one: the engine follows
+// `$` only into plain function declarations, so a generic wrapper that takes the reader is refused.
+const POLL_MS = 500
+// the home directory: HOME, else USERPROFILE (Windows). Either variable may be absent (the read then
+// rejects), which must read as "not set", never as a failure of the whole load.
+let homeDir: string | null = null
+const homeOf = async ($: EngineInterface): Promise<string> => {
+  if (homeDir) return homeDir
+  const h =
+    envVal(await $.env.get('HOME').catch(() => undefined)) ||
+    envVal(await $.env.get('USERPROFILE').catch(() => undefined))
+  if (h) homeDir = h
+  return h
+}
+
+let linePath: string | null = null
+const readLine = async ($: EngineInterface): Promise<Line> => {
   try {
-    let path = envVal(await $.env.get('STATUSLINE_FILE').catch(() => undefined))
+    let path = linePath
     if (!path) {
-      const h =
-        envVal(await $.env.get('HOME').catch(() => undefined)) ||
-        envVal(await $.env.get('USERPROFILE').catch(() => undefined))
-      if (!h) return line
-      path = `${h}/.claude-config/statusline.json`
+      path = envVal(await $.env.get('STATUSLINE_FILE').catch(() => undefined))
+      if (!path) {
+        const h = await homeOf($)
+        if (!h) return line
+        path = `${h}/.claude-config/statusline.json`
+      }
+      linePath = path
     }
     const st = await $.fs.stat(path)
     if (lineSeen === st.mtimeMs) return line
@@ -50,6 +74,7 @@ const loadLine = async ($: EngineInterface): Promise<Line> => {
       usage: j.usage !== false,
       usageWindow: j.usageWindow === 'seven_day' || j.usageWindow === 'both' ? j.usageWindow : 'five_hour',
       model: j.model !== false,
+      hideHints: j.hideHints === true,
     }
   } catch {
     line = DEFAULT_LINE // no file / unreadable: everything on
@@ -58,16 +83,40 @@ const loadLine = async ($: EngineInterface): Promise<Line> => {
   return line
 }
 
+let lineFlight: Promise<Line> | null = null
+const loadLine = async ($: EngineInterface): Promise<Line> => {
+  if (lineFlight) return lineFlight
+  lineFlight = readLine($).finally(() => {
+    lineFlight = null
+  })
+  return lineFlight
+}
+
 const WIN_LABEL: { [kind: string]: string } = { five_hour: '5h', seven_day: '7d' }
 const usageText = (limits: Limit[], l: Line): string | null => {
   const want = l.usageWindow === 'both' ? ['five_hour', 'seven_day'] : [l.usageWindow]
   const parts: string[] = []
   for (const k of want) {
     const w = limits.find((x) => x.kind === k)
-    if (w) parts.push(`${WIN_LABEL[k]} ${Math.round(w.percentUsed)}%`)
+    // a window whose reset time has passed describes the last one: its figure is stale until the next reading
+    const reset = w?.resetsAt ? Date.parse(w.resetsAt) : NaN
+    if (w && !(reset <= Date.now())) parts.push(`${WIN_LABEL[k]} ${Math.round(w.percentUsed)}%`)
   }
   return parts.length ? parts.join(', ') : null
 }
+
+// The engine's key hints on the line (`esc to interrupt`, `ctrl+c to copy`, `shift+click to native select`,
+// `? for shortcuts`, `(shift+tab to cycle)`) cut out of its text; the rest - the permission mode, a notice - stays.
+const KEY = String.raw`(?:(?:shift|ctrl|alt|cmd|opt|meta)\+\S+|\S+\+click|esc|tab|enter|return|space|\?|[←→↑↓])`
+const PAREN_HINT = new RegExp(String.raw`\s*\(\s*${KEY}\s[^()]*\)`, 'gi')
+const SEG_HINT = new RegExp(String.raw`^${KEY}\s.*\b(?:to|for)\b`, 'i')
+const stripHints = (hint: string): string =>
+  hint
+    .replace(PAREN_HINT, '')
+    .split('·')
+    .map((x) => x.trim())
+    .filter((x) => x && !SEG_HINT.test(x))
+    .join(' · ')
 
 type View = { usage: Usage | null; limits: Limit[]; model: string | null }
 // Terminal: `(12.3k/200k · 5h 23%) | Sonnet 5.5` - context and usage share the brackets (· divider),
@@ -210,16 +259,15 @@ const targetOf = (c: RouterCfg | null, model: string): { p: Provider; name: stri
 let mainModel = ''
 const normMain = (m: string) => m.trim().replace(/\[1m\]$/i, '').toLowerCase()
 
-let home: string | null = null
 let cfg: RouterCfg | null = null
 let cfgSeen = -1
 let actId = ''
 let actSeen = -1
 
-const loadRouter = async ($: EngineInterface): Promise<RouterCfg | null> => {
+const readRouter = async ($: EngineInterface): Promise<RouterCfg | null> => {
   try {
-    if (!home) home = (await $.env.get('HOME')) || (await $.env.get('USERPROFILE')) || ''
-    if (!home) return null
+    const home = await homeOf($)
+    if (!home) return cfg
     try {
       const act = `${home}/.claude-config/router.active`
       const ast = await $.fs.stat(act)
@@ -238,10 +286,20 @@ const loadRouter = async ($: EngineInterface): Promise<RouterCfg | null> => {
     cfg = JSON.parse(await $.fs.read(path)) as RouterCfg
     return cfg
   } catch {
-    cfg = null
+    // A read that fails (ccfg replacing the file just now: the rename briefly hides it on Windows, or a
+    // half-written copy) is not "the router is gone": keep the last good config, or the title would
+    // drop to the raw model id until the next read. Looked at again on the next draw.
     cfgSeen = -1
-    return null
+    return cfg
   }
+}
+let routerFlight: Promise<RouterCfg | null> | null = null
+const loadRouter = async ($: EngineInterface): Promise<RouterCfg | null> => {
+  if (routerFlight) return routerFlight
+  routerFlight = readRouter($).finally(() => {
+    routerFlight = null
+  })
+  return routerFlight
 }
 
 // Mixed mode: this model goes to Anthropic untouched, so none of the router's figures (record, window,
@@ -353,10 +411,13 @@ let lastModel = ""
 // The /model list's own names: ccfg writes each router row into settings.json's modelPicker with a label
 // (`{ model: "local,qwen3.8-flash-next", label: "qwen4exp" }`), and that label is the model's title.
 let pickLabels: { [model: string]: string } = {}
+// the same labels by the model's own name (no provider), where that name is unambiguous: the name the
+// session/step reports does not always carry the `provider,` prefix of the /model row
+let bareLabels: { [name: string]: string } = {}
 let pickSeen = -1
-const loadPickLabels = async ($: EngineInterface): Promise<void> => {
+const readPickLabels = async ($: EngineInterface): Promise<void> => {
   try {
-    const h = home || ''
+    const h = await homeOf($)
     if (!h) return
     const path = `${h}/.claude/settings.json`
     const st = await $.fs.stat(path)
@@ -364,16 +425,69 @@ const loadPickLabels = async ($: EngineInterface): Promise<void> => {
     pickSeen = st.mtimeMs
     const j = JSON.parse(await $.fs.read(path)) as { modelPicker?: { options?: { model?: string; label?: string }[] } }
     const next: { [model: string]: string } = {}
+    const bare: { [name: string]: string | null } = {}
     for (const o of j.modelPicker?.options ?? []) {
-      if (o && typeof o.model === 'string' && typeof o.label === 'string' && o.label.trim())
-        next[o.model.trim().replace(/\[1m\]$/i, '').toLowerCase()] = o.label.trim()
+      if (o && typeof o.model === 'string' && typeof o.label === 'string' && o.label.trim()) {
+        const key = o.model.trim().replace(/\[1m\]$/i, '').toLowerCase()
+        next[key] = o.label.trim()
+        const b = normModel(key)
+        bare[b] = b in bare && bare[b] !== o.label.trim() ? null : o.label.trim()
+      }
     }
     pickLabels = next
+    bareLabels = {}
+    for (const [k, v] of Object.entries(bare)) if (v) bareLabels[k] = v
   } catch {
-    pickLabels = {}
+    // unreadable right now (mid-write): keep the labels we have
     pickSeen = -1
   }
 }
+
+let pickFlight: Promise<void> | null = null
+const loadPickLabels = async ($: EngineInterface): Promise<void> => {
+  if (pickFlight) return pickFlight
+  pickFlight = readPickLabels($).finally(() => {
+    pickFlight = null
+  })
+  return pickFlight
+}
+
+// The draw path's entry: everything loaded once (concurrent first draws share the one load), then only the
+// module variables are read. The poll keeps them current.
+let configReady: Promise<void> | null = null
+const ensureConfig = async ($: EngineInterface): Promise<void> => {
+  if (!configReady) {
+    configReady = (async () => {
+      await loadLine($)
+      await loadRouter($)
+      await loadPickLabels($)
+    })().catch(() => {
+      configReady = null // try again on the next draw
+    })
+  }
+  return configReady
+}
+
+// What the poll compares: a changed key means a file changed.
+const configKey = () => `${lineSeen}|${cfgSeen}|${pickSeen}|${actSeen}`
+let polling = false
+const pollConfig = async ($: EngineInterface): Promise<void> => {
+  if (polling || !configReady) return
+  polling = true
+  try {
+    const before = configKey()
+    await loadLine($)
+    await loadRouter($)
+    await loadPickLabels($)
+    // the engine reuses a drawn answer until its props change: ask for the redraw ourselves
+    if (configKey() !== before) $.ui.invalidate('ui.render')
+  } catch {
+    // the next period tries again
+  } finally {
+    polling = false
+  }
+}
+let pollTimer: { cancel: () => void } | null = null
 
 const FAMILY: { [k: string]: string } = { opus: 'Opus', sonnet: 'Sonnet', haiku: 'Haiku', fable: 'Fable' }
 // A Claude id made readable: `claude-sonnet-5-5` / `claude-opus-4-1-20250805` / `claude-3-5-sonnet-20241022`
@@ -395,17 +509,17 @@ const claudeTitle = (raw: string): string => {
 // to (its own name, no provider prefix); otherwise the Claude id made readable (+ the 1M suffix).
 const titleOf = (c: RouterCfg | null, model: string): string | null => {
   if (!model.trim()) return null
-  if (c && c.enabled) {
-    const t = targetOf(c, model)
-    if (t && t.name) {
-      // the /model row's label first (by the pair the router resolves to, then by the name asked for)
-      return (
-        pickLabels[`${t.p.id},${t.name}`.toLowerCase()] ??
-        pickLabels[normMain(model)] ??
-        t.name
-      )
-    }
-  }
+  const t = c && c.enabled ? targetOf(c, model) : null
+  // the /model row's label first: by the pair the router resolves to, by the name asked for, then by
+  // the model's own name. Only ccfg's router rows carry labels, so a hit is right even when the
+  // router config could not be read this draw.
+  const label =
+    (t && t.name ? pickLabels[`${t.p.id},${t.name}`.toLowerCase()] : undefined) ??
+    pickLabels[normMain(model)] ??
+    bareLabels[normModel(model)] ??
+    (t && t.name ? bareLabels[ctxKey(t.name)] : undefined)
+  if (label) return label
+  if (t && t.name) return t.name
   const big = /\[1m\]\s*$/i.test(model) ? ' (1M)' : ''
   return claudeTitle(model.replace(/\[1m\]\s*$/i, '')) + big
 }
@@ -450,22 +564,26 @@ const writeNow = ($: EngineInterface, snap: boolean) => {
 // the window the fill is measured against. Drawing is pure - state (the atoms) cannot be written from a
 // render hook - so this only computes; the next step writes the atoms as usual. Plain module variables
 // (the model the figures follow, the window, the scale) are not state and follow the pick at once.
-const liveModel = async (
-  $: EngineInterface,
-  c: RouterCfg | null,
-): Promise<{ model: string; title: string | null; window: number } | null> => {
+type Live = { model: string; title: string | null; window: number }
+// the answer for the last pick, kept while nothing it was computed from has changed: every draw asks
+let liveKey = ''
+let liveCache: Live | null = null
+const liveModel = async ($: EngineInterface, c: RouterCfg | null): Promise<Live | null> => {
   const m = await $.session.model().catch(() => '')
   if (!m || m === curModel) return null
+  const key = `${m}|${cfgSeen}|${pickSeen}|${actId}`
+  if (key === liveKey && liveCache) return liveCache
   mainModel = normMain(m)
   lastModel = m
-  await loadPickLabels($)
   const pass = passing(c, m)
   const w = pass ? await $.session.usage().then((x) => x.context.window).catch(() => 0) : realWin(c, m)
   if (w > 0) {
     win = w
     curK = pass ? 1 : kOf(c, m)
   }
-  return { model: m, title: titleOf(c, m), window: w }
+  liveKey = key
+  liveCache = { model: m, title: titleOf(c, m), window: w }
+  return liveCache
 }
 
 // the view the line draws: the atoms' figures, with the model and window of a pick no step has seen yet
@@ -486,6 +604,14 @@ const viewOf = async ($: EngineInterface, c: RouterCfg | null) => {
 export const register: Register = (on) => {
   on('session.start', async ($, e, next) => {
     const started = await next(e)
+    await ensureConfig($)
+    if (!pollTimer) {
+      try {
+        pollTimer = $.clock.every(POLL_MS, () => pollConfig($))
+      } catch {
+        // no clock: the config is read at each step instead
+      }
+    }
     try {
       const known = await $.session.usage({ breakdown: 'summary' })
       const c0 = await loadRouter($)
@@ -583,6 +709,12 @@ export const register: Register = (on) => {
     return started
   })
 
+  on('session.end', async ($, e, next) => {
+    pollTimer?.cancel()
+    pollTimer = null
+    return next(e)
+  })
+
   on('session.measure', async ($, e, next) => {
     // The engine's measure figures ride the router's Claude Code scale when one
     // is in reach; back them out to real tokens. The window is the model's
@@ -618,6 +750,8 @@ export const register: Register = (on) => {
       return
     }
     const c = await loadRouter($)
+    // the session's own model first: whether a Haiku step is the main one or a background call hangs on it
+    if (c && c.claudePassthrough) mainModel = normMain(await $.session.model().catch(() => mainModel))
     // A background haiku call (title generation, WebSearch's summarizer) is a step
     // naming the provider's designated background row: `provider,haiku` binding, a
     // bare `haiku` alias, a claude-haiku id - all of them the router folds onto the
@@ -647,7 +781,6 @@ export const register: Register = (on) => {
     // our char/4 estimates already count real tokens. No router: k = 1 and
     // nothing changes — the old behavior.
     lastModel = e.model
-    if (c && c.claudePassthrough) mainModel = normMain(await $.session.model().catch(() => mainModel))
     await setModel($, c, e.model).catch(() => {})
     const pass = passing(c, e.model)
     curK = pass ? 1 : kOf(c, e.model)
@@ -782,8 +915,9 @@ export const register: Register = (on) => {
       return next(e)
     }
 
-    const l = await loadLine($)
-    const rc = await loadRouter($)
+    await ensureConfig($)
+    const l = line
+    const rc = cfg
     const { view, model } = await viewOf($, rc)
     const labels = labelsOf(view, l, isRouted(rc, model))
 
@@ -801,15 +935,24 @@ export const register: Register = (on) => {
       return next(e)
     }
 
-    const l = await loadLine($)
-    const rc = await loadRouter($)
+    await ensureConfig($)
+    const l = line
+    const rc = cfg
     const { view, model } = await viewOf($, rc)
     const tail = tailOf(view, l, isRouted(rc, model))
+    const props = e.props as { hint: string; isDraft: boolean; isWorking: boolean }
+
+    // Hints hidden: the line is rewritten (a rewritten `hint` replaces the engine's line, its pills with it,
+    // and `tail` too - so our figures ride the rewritten text).
+    if (l.hideHints) {
+      const hint = [stripHints(props.hint), tail].filter(Boolean).join(' ')
+      if (hint === props.hint) return next(e)
+      return next({ ...e, props: { ...e.props, hint } })
+    }
+
     if (tail === null) {
       return next(e)
     }
-
-    const props = e.props as { hint: string; isDraft: boolean; isWorking: boolean }
 
     // While a turn runs and the person starts typing a draft, the engine's
     // own draft hint (`enter joins the running turn`) rewrites the tail

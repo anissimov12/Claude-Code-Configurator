@@ -49,7 +49,7 @@ export function StatuslineScreen({
       onSaved(`✗ Could not save statusline.json: ${(e as Error).message}`);
     }
   };
-  const flag = (key: "context" | "usage" | "model", label: string): MenuItem => {
+  const flag = (key: "context" | "usage" | "model" | "hideHints", label: string): MenuItem => {
     const toggle = () => change({ ...cfg, [key]: !cfg[key] }, `${label}: ${cfg[key] ? "off" : "on"}`);
     return { label, flag: cfg[key], onSelect: toggle, onLeft: toggle, onRight: toggle };
   };
@@ -63,6 +63,7 @@ export function StatuslineScreen({
     flag("context", "Context counter (used/total)"),
     ...(subscription ? [flag("usage", "Usage (subscription)")] : []),
     flag("model", "Model title"),
+    flag("hideHints", "Hide key hints"),
     ...(subscription
       ? [
           {

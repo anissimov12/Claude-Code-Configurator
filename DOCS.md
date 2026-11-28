@@ -15,16 +15,16 @@ connect Claude Code Desktop to the local router.
 1. [Install and run](#1-install-and-run)
 2. [Files the program creates](#2-files-the-program-creates)
 3. [Main menu](#3-main-menu)
-4. [`⇉ Connection` — direct provider (no router)](#4--connection--direct-provider-no-router)
-5. [`⇄ Router` — every item explained](#5--router--every-item-explained)
-6. [`≅ Models (/models)` — the model list](#6--models-models--the-model-list)
+4. [⇉ Connection — direct provider (no router)](#4--connection--direct-provider-no-router)
+5. [⇄ Router — every item explained](#5--router--every-item-explained)
+6. [≅ Models (/models) — the model list](#6--models-models--the-model-list)
 7. [Claude Tools Hooker (BETA)](#7-claude-tools-hooker-beta)
 8. [WebSearch Hook](#8-websearch-hook)
 9. [Scale usage and context window](#9-scale-usage-and-context-window)
 10. [Claude Desktop Router (BETA)](#10-claude-desktop-router-beta)
 11. [Connecting Claude Code Desktop manually](#11-connecting-claude-code-desktop-manually)
-12. [`⚙ Settings (for claude)`](#12--settings-for-claude)
-13. [`✚ Extra (plugins)`](#13--extra-plugins)
+12. [⚙ Settings (for claude)](#12--settings-for-claude)
+13. [✚ Extra (plugins)](#13--extra-plugins)
 14. [What needs a Claude Code restart](#14-what-needs-a-claude-code-restart)
 15. [Diagnostics](#15-diagnostics)
 16. [Limitations and known bugs](#16-limitations-and-known-bugs)
@@ -809,9 +809,17 @@ at the end of the hint line under the prompt input:
   (`claude-sonnet-5-5` → `Sonnet 5.5`, `claude-opus-4-1-20250805[1m]` → `Opus 4.1 (1M)`). Claude Code
   exposes no display name to plugins, so the Claude title is derived from the id; an id it cannot
   read is shown as it is.
+- **Hide key hints** — cuts the engine's own key hints off the hint line: `esc to interrupt`,
+  `ctrl+c to copy`, `shift+click to native select`, `? for shortcuts`, `← for agents`, and a
+  parenthesised `(shift+tab to cycle)` (the permission mode itself stays). Off by default. It works by
+  rewriting the line, so the engine's pills on that line stop being clickable. A hint that does not
+  read as «key + to/for + text» is left alone. Terminal only.
 - **Settings** — ccfg: *Extra → statusline → `s`* (each part on/off, the usage window: 5-hour /
-  7-day / both). Saved to `~/.claude-config/statusline.json` (all on by default); the plugin
-  re-reads it on every draw, so it applies **without restarting Claude Code**. On Desktop each
+  7-day / both, hide key hints). Saved to `~/.claude-config/statusline.json` (all on, hints shown, by
+  default). The plugin polls the files it depends on (`statusline.json`, `router.json`,
+  `router.active`, the `/model` labels in `settings.json`) every 500 ms by mtime and redraws on a
+  change, so a toggle applies within half a second, **without restarting Claude Code** and without a
+  keystroke; a draw itself reads no files. On Desktop each
   figure is its own footer label (`context …`, `usage …`, the model title). The text is dim like the
   rest of the hint line: a plugin's `tail` carries no colour.
 
@@ -944,7 +952,8 @@ curl http://127.0.0.1:3456/health
 | `✚ Extra` says `no claude CLI` | `claude` is not on PATH (the plugin CLI needs v2.1.318+). Install/launch Claude Code once, then reopen Extra |
 | A plugin row reads `installed · from an older ccfg folder` | a npm update deleted the folder the registry points at. `Enter` on the row re-pins it to this ccfg's files, then restart Claude Code; `ccfg --plugins-probe` shows what the registry answers |
 | A plugin's hooks do nothing | Claude Code was not restarted — a plugin's hooks load at the next start only (see §14) |
-| statusline shows nothing | the router is off, or the model does not go through it — the counter reads the router's `GET /v1/context` (§13) |
+| statusline shows nothing | the router is off, or the model does not go through it — the counter reads the router's `GET /v1/context` (§13). In mixed mode a Claude model has no router record: the counter then shows Claude Code's own figures. If nothing is drawn at all, start Claude Code with `--plugin-dir` — it reports a hooks module that failed to load |
+| `Model … isn't recognized · context assumed to be 200k tokens` stays | it is Claude Code's own start-up warning for a name it does not know. A `[1m]` suffix on the model (`⚙ Settings → 1M suffix in /model`) removes it; the router still scales usage to the real window |
 | Model behaves strangely / not like Claude | check what actually goes upstream (§15, last part): a `System Prompt` replacement or a provider-specific prompt can change behaviour; `ToolSearch` disabled is also a common cause — see §7 |
 | Claude Code Desktop cannot connect | check: the router is running, `Claude Desktop Router` is on, Desktop has `http://127.0.0.1:3456` (**no `/v1` at the end**) and the right `sk-router-…`, and its Model List holds the **fake** IDs. The exact failure Desktop shows for a wrong URL/key/ID is "There's an issue with the selected model …" — every such refusal now appears in `router.log` as a `REFUSED …` line, and a `/v1/v1/...` request is served (with one hint line in the log) |
 | Windows: the router did not come up after a reboot | check `Router → Autostart` (it should be on) and that `autostart.vbs` was not deleted |

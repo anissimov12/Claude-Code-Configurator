@@ -262,7 +262,8 @@ export function RouterScreen({
   const togglePassthrough = () =>
     run(async () => {
       const on = !router.claudePassthrough;
-      if (on && !claudeLogin())
+      // macOS keeps the login in the Keychain, which claudeLogin() cannot read: do not block there
+      if (on && process.platform !== "darwin" && !claudeLogin())
         return notify(false, "No Claude subscription login found - run `claude`, sign in with Pro/Max, then try again");
       const next: RouterConfig = { ...router, claudePassthrough: on };
       if (!router.enabled) {
@@ -623,15 +624,6 @@ export function RouterScreen({
         onRight: toggle,
       },
       {
-        label: "Claude via subscription",
-        badge: "(NEW)",
-        flag: router.claudePassthrough,
-        value: <Text dimColor>{router.claudePassthrough ? "Claude models use your login" : "all models go to providers"}</Text>,
-        onSelect: togglePassthrough,
-        onLeft: togglePassthrough,
-        onRight: togglePassthrough,
-      },
-      {
         label: "Autostart",
         flag: auto,
         onSelect: toggleAuto,
@@ -644,6 +636,15 @@ export function RouterScreen({
         onSelect: toggleScale,
         onLeft: toggleScale,
         onRight: toggleScale,
+      },
+      {
+        label: "Claude via subscription",
+        badge: "(NEW)",
+        flag: router.claudePassthrough,
+        value: <Text dimColor>{router.claudePassthrough ? "Claude models use your login" : "all models go to providers"}</Text>,
+        onSelect: togglePassthrough,
+        onLeft: togglePassthrough,
+        onRight: togglePassthrough,
       },
       {
         label: "System Prompt Replacer",

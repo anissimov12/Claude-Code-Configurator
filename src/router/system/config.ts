@@ -179,7 +179,9 @@ export function loadRouter(): RouterConfig {
     maxContext: Number(raw.maxContext) >= 1024 ? Math.floor(Number(raw.maxContext)) : 0,
     claudePassthrough: raw.claudePassthrough === true,
     anthropicUrl:
-      typeof raw.anthropicUrl === "string" && /^https?:\/\//.test(raw.anthropicUrl.trim())
+      // the login (Authorization) rides to this URL: plain http only for a local test endpoint
+      typeof raw.anthropicUrl === "string" &&
+      /^(https:\/\/|http:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(\/|$))/i.test(raw.anthropicUrl.trim())
         ? raw.anthropicUrl.trim()
         : undefined,
     hideLogin: raw.hideLogin === true,
