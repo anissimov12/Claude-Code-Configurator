@@ -118,19 +118,19 @@ export function ToolsScreen({
     },
     { label: "Import from system-prompts.log", onSelect: importLog },
     {
-      label: "Ignore MCP (mcp_...)",
-      flag: router.ignoreMcp,
-      onSelect: toggleIgnoreMcp,
-      onLeft: toggleIgnoreMcp,
-      onRight: toggleIgnoreMcp,
-    },
-    {
       label: "Log system prompts",
       flag: router.logSystemPrompts,
       value: <Text dimColor>for the import above</Text>,
       onSelect: toggleSysLog,
       onLeft: toggleSysLog,
       onRight: toggleSysLog,
+    },
+    {
+      label: "Ignore MCP (mcp_...)",
+      flag: router.ignoreMcp,
+      onSelect: toggleIgnoreMcp,
+      onLeft: toggleIgnoreMcp,
+      onRight: toggleIgnoreMcp,
     },
     ...normal.map((e): MenuItem => {
       const on = !isOff(e.name);

@@ -5,6 +5,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
+import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { APP_ID, PID_FILE, ROUTER_DIR, VBS_FILE } from "./paths";
@@ -13,6 +14,16 @@ import { routerUrl } from "./config";
 import type { AnyObj, RouterConfig } from "./types";
 
 export const isWin = process.platform === "win32";
+export const isLinux = process.platform === "linux";
+/** is there an autostart mechanism for this OS (Windows: Registry Run, Linux: XDG autostart) */
+export const autostartSupported = isWin || isLinux;
+/* Linux desktop autostart: an XDG entry in the user's own config dir - no root, no systemd. GNOME,
+ * KDE, XFCE, Cinnamon, MATE and LXQt all run ~/.config/autostart/*.desktop at login. */
+export const XDG_AUTOSTART_FILE = join(
+  process.env.XDG_CONFIG_HOME || join(homedir(), ".config"),
+  "autostart",
+  "claude-config-router.desktop",
+);
 export const RUN_KEY = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 export const RUN_NAME = "ClaudeConfigRouter";
 export const WSCRIPT = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "wscript.exe");
@@ -86,7 +97,34 @@ export function writeLauncher(): string {
   return VBS_FILE;
 }
 
+/* Exec= field: each argument in double quotes, with \ " ` $ backslash-escaped and % doubled
+ * (desktop-entry spec) - paths with spaces survive, and nothing is expanded by a shell */
+const desktopExec = (args: string[]) =>
+  args
+    .map((a) => `"${a.replace(/[\\"`$]/g, (m) => "\\" + m).replace(/%/g, "%%")}"`)
+    .join(" ");
+
+function writeDesktopEntry(): boolean {
+  mkdirSync(dirname(XDG_AUTOSTART_FILE), { recursive: true });
+  writeFileSync(
+    XDG_AUTOSTART_FILE,
+    [
+      "[Desktop Entry]",
+      "Type=Application",
+      "Name=Claude Config Router",
+      "Comment=Local Anthropic -> OpenAI router for Claude Code (headless)",
+      `Exec=${desktopExec(selfCommand())}`,
+      "Terminal=false",
+      "NoDisplay=true",
+      "X-GNOME-Autostart-enabled=true",
+      "",
+    ].join("\n"),
+  );
+  return true;
+}
+
 export function autostartInstalled(): boolean {
+  if (isLinux) return existsSync(XDG_AUTOSTART_FILE);
   if (!isWin) return false;
   try {
     return spawnSync("reg", ["query", RUN_KEY, "/v", RUN_NAME], { windowsHide: true }).status === 0;
@@ -96,6 +134,13 @@ export function autostartInstalled(): boolean {
 }
 
 export function installAutostart(): boolean {
+  if (isLinux) {
+    try {
+      return writeDesktopEntry();
+    } catch {
+      return false;
+    }
+  }
   if (!isWin) return false;
   try {
     const value = existsSync(WSCRIPT)
@@ -114,6 +159,12 @@ export function installAutostart(): boolean {
 }
 
 export function removeAutostart() {
+  if (isLinux) {
+    try {
+      if (existsSync(XDG_AUTOSTART_FILE)) unlinkSync(XDG_AUTOSTART_FILE);
+    } catch {}
+    return;
+  }
   if (!isWin) return;
   try {
     spawnSync("reg", ["delete", RUN_KEY, "/v", RUN_NAME, "/f"], { windowsHide: true });

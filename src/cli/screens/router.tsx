@@ -10,6 +10,7 @@ import TextInput from "ink-text-input";
 import type { Json } from "../../config";
 import {
   autostartInstalled,
+  isWin,
   installAutostart,
   makeId,
   pickSearchProvider,
@@ -244,12 +245,12 @@ export function RouterScreen({
         removeAutostart();
         setAuto(false);
         setRouter({ ...router, autostart: false }); // his decision, stored so Router on respects it
-        notify(true, "Autostart: off - removed from Windows startup");
+        notify(true, `Autostart: off - removed from ${isWin ? "Windows startup" : "the desktop autostart"}`);
       } else {
         setRouter({ ...router, autostart: true }); // his decision, Router on/off will respect it
         const ok = installAutostart();
         setAuto(autostartInstalled());
-        notify(ok, ok ? "Autostart: on - router starts hidden with Windows" : "Autostart: could not write the startup entry");
+        notify(ok, ok ? `Autostart: on - router starts hidden with ${isWin ? "Windows" : "your desktop session"}` : "Autostart: could not write the startup entry");
       }
     });
 

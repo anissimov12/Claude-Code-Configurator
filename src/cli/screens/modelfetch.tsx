@@ -29,11 +29,11 @@ export interface FetchChoice {
 }
 
 const FETCH_HINT =
-  "↑↓/jk model · ←→ provider · Tab - search (←→/Home/End - caret) · Enter - pick · Esc - back";
+  "↑↓/jk model · ←→ provider · Tab - search (←→/Home/End - caret · ←←/→→ at the border - switch provider, one press if the text is empty) · Enter - pick · Esc - back";
 // unselected rows: the same mild grey Menu uses
 const ROW_MUTED = "#a6a6a6";
 /** what the search line shows while the query is empty */
-const PH = "type to search…";
+const PH = " ⌕ search…";
 
 /** absolute yoga coordinate of a node: the offsets sum up the parent chain */
 function chainAbs(node: any, get: "getComputedTop" | "getComputedLeft"): number {
@@ -82,6 +82,19 @@ export function ModelFetchScreen({
   const [start, setStart] = useState(0);
   // id of the model whose context is being read: the screen is frozen while it runs
   const [probing, setProbing] = useState<string | null>(null);
+  /* the caret at the box's border, counted: ←← / →→ at the edge switch the provider while
+   * typing. With text the caret has to be pushed against the wall twice; with an empty field
+   * a single press is enough (the caret is already on both walls). A HELD arrow is excluded:
+   * the terminal auto-repeats at ~30ms, so events arriving closer than HOLD_MS apart are
+   * repeat ticks, not presses - they count for nothing. Any key that moves the caret off a
+   * wall or edits the text resets the count. A ref, not state: the count is read and written
+   * only inside the key handler, and a state update per tick would repaint the whole screen. */
+  const HOLD_MS = 120;
+  const edge = useRef<{ side: "" | "L" | "R"; hits: number; last: number }>({
+    side: "",
+    hits: 0,
+    last: 0,
+  });
 
   const { rows, columns } = useTerminal();
   const chrome = useChrome();
@@ -244,12 +257,54 @@ export function ModelFetchScreen({
         else setSearch(false);
         return;
       }
-      if (key.leftArrow) return void setField((f) => ({ ...f, caret: Math.max(0, f.caret - 1) }));
-      if (key.rightArrow)
+      /* the caret against a border switches provider: two deliberate presses push through the
+       * wall ("←←" / "→→"), one is enough when there is no text to push past. Held repeats
+       * are skipped by the counter but still move the caret: the terminal repeats ~30ms
+       * apart, so an event that lands within HOLD_MS of the previous one is a repeat tick
+       * and must not advance the switch count (it would fire the switch while the caret is
+       * being dragged through the field) */
+      const atWall = (side: "L" | "R") =>
+        side === "L" ? field.caret === 0 : field.caret >= field.q.length;
+      const held = Date.now() - edge.current.last < HOLD_MS;
+      edge.current.last = Date.now();
+      const tryEdge = (side: "L" | "R"): boolean => {
+        const e = edge.current;
+        if (held) return false; // a held arrow never switches - it only moves the caret
+        if (!atWall(side)) {
+          e.side = "";
+          e.hits = 0;
+          return false;
+        }
+        const need = field.q.length ? 2 : 1;
+        const hits = e.side === side ? e.hits + 1 : 1;
+        if (hits >= need) {
+          e.side = "";
+          e.hits = 0;
+          cycleProv(side === "L" ? -1 : 1);
+          return true;
+        }
+        e.side = side;
+        e.hits = hits;
+        return false;
+      };
+      if (key.leftArrow) {
+        if (tryEdge("L")) return;
+        return void setField((f) => ({ ...f, caret: Math.max(0, f.caret - 1) }));
+      }
+      if (key.rightArrow) {
+        if (tryEdge("R")) return;
         return void setField((f) => ({ ...f, caret: Math.min(f.q.length, f.caret + 1) }));
-      if (key.home) return void setField((f) => ({ ...f, caret: 0 }));
-      if (key.end) return void setField((f) => ({ ...f, caret: f.q.length }));
+      }
+      if (key.home) {
+        edge.current = { side: "L", hits: 1, last: edge.current.last };
+        return void setField((f) => ({ ...f, caret: 0 }));
+      }
+      if (key.end) {
+        edge.current = { side: "R", hits: 1, last: edge.current.last };
+        return void setField((f) => ({ ...f, caret: f.q.length }));
+      }
       if (key.backspace || key.delete) {
+        edge.current = { side: "", hits: 0, last: edge.current.last };
         return void setField((f) => {
           if (f.caret === 0 || !f.q) return f;
           return { q: f.q.slice(0, f.caret - 1) + f.q.slice(f.caret), caret: f.caret - 1 };
@@ -257,6 +312,7 @@ export function ModelFetchScreen({
       }
       // printable text (a paste arrives as one multi-character string) inserts at the caret
       if (plain && input.length > 0 && !/[\x00-\x1f\x7f]/.test(input)) {
+        edge.current = { side: "", hits: 0, last: edge.current.last };
         setField((f) => ({
           q: f.q.slice(0, f.caret) + input + f.q.slice(f.caret),
           caret: f.caret + input.length,
@@ -291,7 +347,7 @@ export function ModelFetchScreen({
           search, ←→ on the provider chip switches provider */}
       <Box
         borderStyle="round"
-        borderColor={ROW_MUTED}
+        borderColor={search ? undefined : "#8b8b8b"} // dark grey while unfocused, bright while typing
         borderLeft
         borderRight
         borderTop

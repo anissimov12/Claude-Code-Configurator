@@ -191,11 +191,11 @@ is installed. The `●` marker next to a provider means "the provider of the cho
 
 > **Restart Claude Code after turning the router on or off** — it reads `settings.json` at launch.
 
-### 5.2 `Autostart` (Windows only)
+### 5.2 `Autostart` (Windows and Linux)
 
 Writes a key to `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` → `ClaudeConfigRouter`,
 value = the hidden launcher `wscript.exe //B //Nologo autostart.vbs` (no window at all, not even
-a flash). On Linux/macOS the item does nothing (support is planned). This row is the *decision*:
+a flash). On Linux it writes an XDG autostart entry, `~/.config/autostart/claude-config-router.desktop` (no root; GNOME, KDE, XFCE…). On macOS the item does nothing. This row is the *decision*:
 `Router` on/off only *executes* it (installs on, removes the entry but remembers the wanted
 state, re-installs when the choice comes back on). Changing the port re-writes the launcher so
 autostart starts the router on the new port.
@@ -612,6 +612,28 @@ claude-8c89812674b3 -> deepseek,deepseek-chat [ctx 64000 manual] (stream) 200 in
 - **`Privacy: disable everything`** — one button sets `DISABLE_TELEMETRY=1`,
   `DISABLE_ERROR_REPORTING=1`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`.
 - **`Disable auto-updater`** — `DISABLE_AUTOUPDATER=1`.
+
+### `Time zone from IP`
+
+Writes `env.TZ` = the IANA time zone of your current public IP (looked up on `ipapi.co`, fallback
+`ipwho.is`); turning it off deletes the key. Claude Code prints its usage reset as
+`Resets 9pm (<zone>)` using the system zone, so by default that line shows the region of the
+machine, not of the IP the requests leave from. With `TZ` set, the two agree.
+
+**Why it can be needed.** For users in Russia a zone that contradicts the IP (a VPN exit in one
+country, a system clock in another) is one more visible mismatch, and in some cases keeping them
+consistent is what people do to avoid trouble with their Claude account.
+
+**What it does not do.**
+- It is **not a guarantee of account safety** — it may help keep the account, nothing more.
+  Anthropic still sees your IP, account and payment country; `TZ` changes none of them.
+- It is cosmetic for the interface and for the date/time in the model's context; the reset
+  moment itself is the same, only written in another zone.
+- Whether any block or ban depends on the time zone at all is **not verified** — treat it as a
+  precaution, not a bypass. Using Claude from a region it does not support may be against
+  Anthropic's terms; that risk stays with you.
+- It needs a Claude Code restart. If `/usage` still shows the old zone, set `TZ` at the OS level
+  (see `GUIDE-timezone.md`).
 
 ### `Hide "Not logged in" notice`
 

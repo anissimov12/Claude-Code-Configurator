@@ -34,7 +34,7 @@ Extra plugins are built for the **Claude Code CLI (terminal)**, where both work 
 
 **`/model` management** - edit your model list (`modelPicker.options`), import aliases straight from your settings or the router, and add models by *fetching* them: `+ Add model` opens the provider's `/models` list with a search line and a provider switcher; picking a model reads its context window and opens the editor prefilled (model ID, label, Context).
 
-**Router autostart** - on Windows the router can start with the system (Registry `Run` + hidden launcher). Toggle it and check whether it's running, right from the TUI.
+**Router autostart** - the router can start with the system, no admin/root rights needed: on Windows via Registry `Run` + a hidden launcher, on Linux via an XDG autostart entry (`~/.config/autostart/claude-config-router.desktop`, works in GNOME, KDE, XFCE, etc.). Toggle it and check whether it's running, right from the TUI.
 
 **Permission modes** - pick Claude Code's `permissions.defaultMode` (manual, accept edits, plan, auto, bypass permissions) and turn its auto mode off (`disableAutoMode`), right from Settings.
 

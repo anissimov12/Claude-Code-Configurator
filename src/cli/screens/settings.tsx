@@ -33,6 +33,9 @@ export function Settings({
   onSuffix1m,
   attrOff,
   onAttribution,
+  onTimezone,
+  diffSyntax,
+  onDiffSyntax,
   onBack,
 }: {
   env: Env;
@@ -47,6 +50,9 @@ export function Settings({
   onSuffix1m: () => void;
   attrOff: boolean;
   onAttribution: () => void;
+  onTimezone: () => void;
+  diffSyntax: boolean;
+  onDiffSyntax: () => void;
   onBack: () => void;
 }) {
   const [editing, setEditing] = useState<string | null>(null);
@@ -75,7 +81,19 @@ export function Settings({
     f.off ? env[f.key] === f.off : isOn(env, f.key);
   const allPrivate = PRIVACY_FLAGS.every(privateOf);
 
+  /* a flag counts as set when it carries its disable value: "1" normally, "0" for an off-style
+   * one (CLAUDE_CODE_ATTRIBUTION_HEADER=0) */
+  const flagToggle = (s: (typeof BOOL_SETTINGS)[number]): MenuItem => {
+    const value = s.off ?? "1"; // an off-style flag is written as its value (e.g. "0"), not deleted
+    const on = s.off ? env[s.key] === s.off : isOn(env, s.key);
+    const toggle = () => apply({ [s.key]: on ? null : value }, `${s.label}: ${on ? "off" : "on"}`);
+    return { label: s.label, flag: on, onSelect: toggle, onLeft: toggle, onRight: toggle };
+  };
+  const priv = BOOL_SETTINGS.filter((s) => s.privacy);
+  const rest = BOOL_SETTINGS.filter((s) => !s.privacy);
+
   const items: MenuItem[] = [
+    { label: "Privacy", section: true, onSelect: () => {} },
     {
       label: "Privacy: disable everything",
       flag: allPrivate,
@@ -89,27 +107,30 @@ export function Settings({
             : "Telemetry, reports and extra traffic disabled",
         ),
     },
-    ...BOOL_SETTINGS.map((s): MenuItem => {
-      const value = s.off ?? "1"; // an off-style flag is written as its value (e.g. "0"), not deleted
-      const on = s.off ? env[s.key] === s.off : isOn(env, s.key);
-      const toggle = () => apply({ [s.key]: on ? null : value }, `${s.label}: ${on ? "off" : "on"}`);
-      return {
-        label: s.label,
-        flag: on,
-        value: s.off && router.systemPrompt.enabled ? (
-          <Text dimColor>Claude Code's own watermarks</Text>
-        ) : undefined,
-        onSelect: toggle,
-        onLeft: toggle,
-        onRight: toggle,
-      };
-    }),
+    ...priv.map(flagToggle),
     {
       label: "Disable Claude attribution",
       flag: attrOff,
       onSelect: onAttribution,
       onLeft: onAttribution,
       onRight: onAttribution,
+    },
+    {
+      label: "Time zone from IP",
+      flag: Boolean(env.TZ),
+      value: env.TZ ? <Text>{env.TZ}</Text> : undefined,
+      onSelect: onTimezone,
+      onLeft: onTimezone,
+      onRight: onTimezone,
+    },
+    { label: "Interface", section: true, onSelect: () => {} },
+    ...rest.map(flagToggle),
+    {
+      label: "Diffs syntax highlighting",
+      flag: diffSyntax,
+      onSelect: onDiffSyntax,
+      onLeft: onDiffSyntax,
+      onRight: onDiffSyntax,
     },
     {
       label: "Hide “Not logged in” notice",
@@ -125,6 +146,7 @@ export function Settings({
       onLeft: onSuffix1m,
       onRight: onSuffix1m,
     },
+    { label: "Permissions", section: true, onSelect: () => {} },
     {
       label: "Disable auto mode",
       flag: autoModeOff,
@@ -143,6 +165,7 @@ export function Settings({
       onLeft: () => onMode(-1),
       onRight: () => onMode(1),
     },
+    { label: "Limits", section: true, onSelect: () => {} },
     {
       label: "Max context, all models",
       value:

@@ -16,7 +16,7 @@
  * last plugin also removes the marketplace declaration — the "create on add, destroy on remove,
  * no litter" contract, carried by Claude Code's own bookkeeping. */
 
-import { spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -119,30 +119,49 @@ const parseJson = (out: string): unknown => {
  * paths can carry spaces. The args are ccfg's own fixed verbs, plugin ids, and paths: never text
  * typed into a field, so the quoting is the whole contract. `where`/`which` are real exes.
  */
-export function claudeCliPresent(): boolean {
-  const r = spawnSync(process.platform === "win32" ? "where" : "which", ["claude"], {
-    windowsHide: true,
-    encoding: "utf8",
-  });
+export async function claudeCliPresent(): Promise<boolean> {
+  const r = await exec(process.platform === "win32" ? "where" : "which", ["claude"], false);
   return r.status === 0;
 }
+
+/* Every call is async: a blocking spawnSync froze the whole Ink loop for the ~0.3-1 s a `claude`
+ * start takes (the main menu stuttered on launch, Extra lagged on every toggle). The children get
+ * no stdin, so nothing can wait for a prompt, and a hung one is killed after CLI_TIMEOUT_MS. */
+const CLI_TIMEOUT_MS = 60_000;
+type Run = { error?: Error; status: number | null; stdout: string; stderr: string };
+
+const exec = (cmd: string, args: string[], shell: boolean): Promise<Run> =>
+  new Promise((resolve) => {
+    let stdout = "";
+    let stderr = "";
+    let done = false;
+    const finish = (r: Run) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      resolve(r);
+    };
+    const child = spawn(cmd, args, { windowsHide: true, shell, stdio: ["ignore", "pipe", "pipe"] });
+    const timer = setTimeout(() => {
+      child.kill();
+      finish({ error: new Error("timed out"), status: null, stdout, stderr });
+    }, CLI_TIMEOUT_MS);
+    child.stdout?.setEncoding("utf8").on("data", (d) => (stdout += d));
+    child.stderr?.setEncoding("utf8").on("data", (d) => (stderr += d));
+    child.on("error", (error) => finish({ error, status: null, stdout, stderr }));
+    child.on("close", (status) => finish({ status, stdout, stderr }));
+  });
 
 const needsQuote = (a: string) => a === "" || /[\s"&<>|^()]/.test(a);
 const quoted = (s: string) => `"${s.replace(/"/g, '""')}"`; // cmd.exe: a doubled quote inside
 
-const runCli = (args: string[]) =>
+const runCli = (args: string[]): Promise<Run> =>
   process.platform === "win32"
-    ? spawnSync("claude", args.map((a) => (needsQuote(a) ? quoted(a) : a)), {
-        windowsHide: true,
-        encoding: "utf8",
-        // npm's Windows shim is claude.cmd: a plain spawn hits ENOENT on the extensionless name
-        // (and EINVAL on the .cmd itself since Node 18.20). shell:true with an args array is the
-        // documented Node contract for running a .cmd; the DEP0190 warning it prints is about
-        // unquoted args, which is why every spaced arg (a source path) is quoted above. ccfg's
-        // args are fixed verbs, plugin ids, and paths - never text typed into a field.
-        shell: true,
-      })
-    : spawnSync("claude", args, { encoding: "utf8" });
+    ? // npm's Windows shim is claude.cmd: a plain spawn hits ENOENT on the extensionless name (and
+      // EINVAL on the .cmd itself since Node 18.20), so it runs through the shell. The DEP0190
+      // warning is about unquoted args, which is why every spaced arg (a source path) is quoted.
+      exec("claude", args.map((a) => (needsQuote(a) ? quoted(a) : a)), true)
+    : exec("claude", args, false);
 
 const NO_CLI = "the Claude Code CLI (claude) is not on PATH";
 
@@ -164,7 +183,7 @@ export type Probe = {
  * and the Extra screen. When `claude` is missing (CLI not in PATH) the probe is ok:false and the
  * Extra screen shows the reason instead of a menu.
  */
-export function probePlugins(root = pluginsRoot()): Probe {
+export async function probePlugins(root = pluginsRoot()): Promise<Probe> {
   const catalog = catalogPlugins(root);
   const sourcePath = declaredSourcePath(root);
   const base: Probe = {
@@ -176,11 +195,16 @@ export function probePlugins(root = pluginsRoot()): Probe {
     plugins: [],
     installable: 0,
   };
-  if (!claudeCliPresent()) {
+  // the three child processes are independent: run them side by side, not one after another
+  const [present, run, mkRun] = await Promise.all([
+    claudeCliPresent(),
+    runCli(["plugin", "list", "--json"]),
+    cli(["plugin", "marketplace", "list", "--json"]),
+  ]);
+  if (!present) {
     base.error = NO_CLI;
     return base;
   }
-  const run = runCli(["plugin", "list", "--json"]);
   if (run.error || run.status !== 0) {
     base.error = `claude plugin list failed: ${(run.stdout || run.stderr || "").trim() || `exit ${run.status}`}`;
     return base;
@@ -195,7 +219,7 @@ export function probePlugins(root = pluginsRoot()): Probe {
       readFromFolder: e.readFromFolder ?? "",
     }));
   // the marketplace declaration is its own registry fact: plugin list proves it only indirectly
-  const mks = parseJson(cli(["plugin", "marketplace", "list", "--json"]).text) as { name: string }[] | null;
+  const mks = parseJson(mkRun.text) as { name: string }[] | null;
   const added = Array.isArray(mks) && mks.some((x) => x.name === MARKETPLACE);
   // readFromFolder names each plugin's own source folder (under root) — a different path is a
   // marketplace this build no longer owns (an npm update deleted the folder it declared)
@@ -218,8 +242,8 @@ export function probePlugins(root = pluginsRoot()): Probe {
 }
 
 /** `claude plugin …` with the flags Extra uses; the --json line lands in `json`, human text in `text` */
-function cli(args: string[]): { ok: boolean; json: any | null; text: string } {
-  const run = runCli(args);
+async function cli(args: string[]): Promise<{ ok: boolean; json: any | null; text: string }> {
+  const run = await runCli(args);
   if (run.error) {
     return {
       ok: false,
@@ -243,20 +267,20 @@ const failText = (r: { ok: boolean; json: any; text: string }) =>
  * has not seen, same checks as marketplace add). The marketplace flag is not passed: the source
  * is a plain local folder, so no confirmation prompt can hang a non-TTY spawn.
  */
-export function addMarketplace(sourcePath: string): { ok: boolean; text: string } {
-  const r = cli(["plugin", "marketplace", "add", sourcePath, "--json"]);
+export async function addMarketplace(sourcePath: string): Promise<{ ok: boolean; text: string }> {
+  const r = await cli(["plugin", "marketplace", "add", sourcePath, "--json"]);
   return { ok: outcome(r), text: failText(r) };
 }
 
-export function installPlugin(id: string, sourcePath: string): { ok: boolean; text: string } {
+export async function installPlugin(id: string, sourcePath: string): Promise<{ ok: boolean; text: string }> {
   // bare name + --marketplace: id+source together is "name the marketplace twice". --marketplace
   // adds a source Claude Code has not seen yet, so this one call covers the fresh-install case.
-  const r = cli(["plugin", "install", id.replace(/@.*$/, ""), "--marketplace", sourcePath, "--json", "-y"]);
+  const r = await cli(["plugin", "install", id.replace(/@.*$/, ""), "--marketplace", sourcePath, "--json", "-y"]);
   return { ok: outcome(r), text: failText(r) };
 }
 
-export function togglePlugin(id: string, enable: boolean): { ok: boolean; text: string } {
-  const r = cli(["plugin", enable ? "enable" : "disable", id, "--json"]);
+export async function togglePlugin(id: string, enable: boolean): Promise<{ ok: boolean; text: string }> {
+  const r = await cli(["plugin", enable ? "enable" : "disable", id, "--json"]);
   return { ok: outcome(r), text: failText(r) };
 }
 
@@ -266,16 +290,16 @@ export function togglePlugin(id: string, enable: boolean): { ok: boolean; text: 
  * The remove goes first — its failure only means the marketplace is not declared at all, which the
  * add below fixes. Claude Code re-reads plugins live from the new path; the install re-binds.
  */
-export function reinstallMarketplace(sourcePath: string): { ok: boolean; text: string } {
-  cli(["plugin", "marketplace", "remove", MARKETPLACE, "--json"]); // stale path: drop it, whatever it says
+export async function reinstallMarketplace(sourcePath: string): Promise<{ ok: boolean; text: string }> {
+  await cli(["plugin", "marketplace", "remove", MARKETPLACE, "--json"]); // stale path: drop it, whatever it says
   return addMarketplace(sourcePath);
 }
 
 /** uninstall the plugin; when it is the marketplace's last one, the declaration goes too */
-export function removePlugin(id: string, lastOfMarketplace: boolean): { ok: boolean; text: string; removedMarketplace: boolean } {
-  const r = cli(["plugin", "uninstall", id, "--json", "-y"]);
+export async function removePlugin(id: string, lastOfMarketplace: boolean): Promise<{ ok: boolean; text: string; removedMarketplace: boolean }> {
+  const r = await cli(["plugin", "uninstall", id, "--json", "-y"]);
   if (!outcome(r)) return { ok: false, text: failText(r), removedMarketplace: false };
   if (!lastOfMarketplace) return { ok: true, text: "", removedMarketplace: false };
-  const m = cli(["plugin", "marketplace", "remove", MARKETPLACE, "--json"]);
+  const m = await cli(["plugin", "marketplace", "remove", MARKETPLACE, "--json"]);
   return { ok: outcome(m), text: failText(m), removedMarketplace: true };
 }

@@ -4,7 +4,7 @@
 
 /* src/cli/ui/form.tsx (the generic field + actions form) */
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Box, Text, useInput } from "ink";
 import TextInput from "ink-text-input";
 import { EDIT_HINT, Hint, Menu, NAV_HINT, type MenuItem } from "./menu";
@@ -50,8 +50,17 @@ export function Form({
   const [backup, setBackup] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [asking, setAsking] = useState(false);
+  const base = useRef(initial);
   const { rows, columns } = useTerminal();
   const hint = editing ? EDIT_HINT : NAV_HINT;
+  const dirty = Object.keys({ ...base.current, ...v }).some((k) => (base.current[k] ?? "") !== (v[k] ?? ""));
+  /* the first "✔ ..." action is the form's save: leaving with unsaved edits asks about it */
+  const saveAction = actions.find((a) => a.label.startsWith("✔"));
+  const leave = () => {
+    if (dirty && saveAction) setAsking(true);
+    else onBack();
+  };
   const head =
     useChrome() +
     2 +
@@ -71,6 +80,19 @@ export function Form({
   );
 
   const setField = (k: string, val: string) => setV((p) => ({ ...p, [k]: val }));
+
+  const runAction = (a: FormAction) => {
+    if (busy) return;
+    const r = a.run(v, setField);
+    if (r instanceof Promise) {
+      setBusy(true);
+      setError("");
+      r.then(
+        (m) => setError(typeof m === "string" ? m : ""),
+        (e) => setError((e as Error).message),
+      ).finally(() => setBusy(false));
+    } else setError(typeof r === "string" ? r : "");
+  };
 
   const items: MenuItem[] = [
     ...fields.map((f): MenuItem => {
@@ -114,18 +136,7 @@ export function Form({
     ...actions.map(
       (a): MenuItem => ({
         label: a.label,
-        onSelect: () => {
-          if (busy) return;
-          const r = a.run(v, setField);
-          if (r instanceof Promise) {
-            setBusy(true);
-            setError("");
-            r.then(
-              (m) => setError(typeof m === "string" ? m : ""),
-              (e) => setError((e as Error).message),
-            ).finally(() => setBusy(false));
-          } else setError(typeof r === "string" ? r : "");
-        },
+        onSelect: () => runAction(a),
       }),
     ),
   ];
@@ -141,13 +152,34 @@ export function Form({
         </Text>
       ) : null}
       <Box marginTop={1}>
+        {asking ? (
+          <Box flexDirection="column">
+            <Text bold>Save changes?</Text>
+            <Menu
+              items={[
+                {
+                  label: "Yes",
+                  onSelect: () => {
+                    setAsking(false);
+                    runAction(saveAction!);
+                  },
+                },
+                { label: "No", onSelect: onBack },
+              ]}
+              onBack={() => setAsking(false)}
+              cursorKey={undefined}
+              reserved={reserved}
+            />
+          </Box>
+        ) : (
         <Menu
           items={items}
-          onBack={onBack}
+          onBack={leave}
           isActive={editing === null}
           cursorKey={menuKey}
           reserved={reserved}
         />
+        )}
       </Box>
       {busy ? <Text dimColor>working…</Text> : null}
       {error ? <Text bold>✗ {error}</Text> : null}
