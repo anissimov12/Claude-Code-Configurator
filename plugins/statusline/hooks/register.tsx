@@ -1,6 +1,6 @@
 import { atom, derive, read, update } from 'claude-code'
 import type { Register, EngineInterface } from 'claude-code'
-import type { Usage } from '../types'
+import type { Usage, Limit } from '../types'
 
 const fmt = (n: number) =>
   n >= 1_000_000
@@ -9,14 +9,89 @@ const fmt = (n: number) =>
     ? `${Math.round(n / 100) / 10}k`
     : `${n}`
 
-const usageAtom = atom({ plugin: 'context-counter', key: 'usage' } as const, null)
-const tailValue = derive([usageAtom], (u) =>
-  u === null ? null : `(${fmt(u.used)}/${fmt(u.window)})`)
-// The footer's label of the same figure: the desktop's mode line joins bare words
-// (`focus`, `memory paused`) with ` & `, so there the counter is one named label, not
-// the terminal's parenthesised tail.
-const modeValue = derive([usageAtom], (u) =>
-  u === null ? null : `context ${fmt(u.used)}/${fmt(u.window)}`)
+const usageAtom = atom({ plugin: 'statusline', key: 'usage' } as const, null)
+// the account's rate-limit windows (five_hour / seven_day): empty off an Anthropic subscription
+const limitsAtom = atom({ plugin: 'statusline', key: 'limits' } as const, [] as Limit[])
+// the current model's title (the router's model name, or a Claude id made readable)
+const modelAtom = atom({ plugin: 'statusline', key: 'model' } as const, null as string | null)
+// One value for the line: the drawing hooks read it (which subscribes them to all three atoms) and
+// compose the text under the person's statusline.json choices.
+const viewValue = derive([usageAtom, limitsAtom, modelAtom], (usage, limits, model) => ({ usage, limits, model }))
+
+// ~/.claude-config/statusline.json - written by ccfg's Extra → statusline screen, read here by
+// mtime on every draw, so a change lands without restarting Claude Code. STATUSLINE_FILE (env)
+// points it elsewhere for tests. A missing file / key means the default: everything on.
+type WindowPick = 'five_hour' | 'seven_day' | 'both'
+type Line = { context: boolean; usage: boolean; usageWindow: WindowPick; model: boolean }
+const DEFAULT_LINE: Line = { context: true, usage: true, usageWindow: 'five_hour', model: true }
+let line: Line = DEFAULT_LINE
+let lineSeen = -1
+
+// $.env.get takes a literal name (the engine lists the variables a module reads), so each one
+// is spelled out at its call site; this only unwraps the answer.
+const envVal = (v: string | { value?: string } | undefined): string => (typeof v === 'string' ? v : v?.value) || ''
+
+const loadLine = async ($: EngineInterface): Promise<Line> => {
+  try {
+    let path = envVal(await $.env.get('STATUSLINE_FILE').catch(() => undefined))
+    if (!path) {
+      const h =
+        envVal(await $.env.get('HOME').catch(() => undefined)) ||
+        envVal(await $.env.get('USERPROFILE').catch(() => undefined))
+      if (!h) return line
+      path = `${h}/.claude-config/statusline.json`
+    }
+    const st = await $.fs.stat(path)
+    if (lineSeen === st.mtimeMs) return line
+    lineSeen = st.mtimeMs
+    const j = JSON.parse(await $.fs.read(path)) as Partial<Line>
+    line = {
+      context: j.context !== false,
+      usage: j.usage !== false,
+      usageWindow: j.usageWindow === 'seven_day' || j.usageWindow === 'both' ? j.usageWindow : 'five_hour',
+      model: j.model !== false,
+    }
+  } catch {
+    line = DEFAULT_LINE // no file / unreadable: everything on
+    lineSeen = -1
+  }
+  return line
+}
+
+const WIN_LABEL: { [kind: string]: string } = { five_hour: '5h', seven_day: '7d' }
+const usageText = (limits: Limit[], l: Line): string | null => {
+  const want = l.usageWindow === 'both' ? ['five_hour', 'seven_day'] : [l.usageWindow]
+  const parts: string[] = []
+  for (const k of want) {
+    const w = limits.find((x) => x.kind === k)
+    if (w) parts.push(`${WIN_LABEL[k]} ${Math.round(w.percentUsed)}%`)
+  }
+  return parts.length ? parts.join(', ') : null
+}
+
+type View = { usage: Usage | null; limits: Limit[]; model: string | null }
+// Terminal: `(12.3k/200k · 5h 23%) | Sonnet 5.5` - context and usage share the brackets (· divider),
+// the model title sits after them (| divider). Off parts drop out, an empty line is null.
+const tailOf = (v: View, l: Line, routerOn: boolean): string | null => {
+  const inner: string[] = []
+  if (l.context && v.usage) inner.push(`${fmt(v.usage.used)}/${fmt(v.usage.window)}`)
+  // a model that goes through the router talks to another provider: the Anthropic subscription is not in play
+  const u = l.usage && !routerOn ? usageText(v.limits, l) : null
+  if (u) inner.push(u)
+  const parts: string[] = []
+  if (inner.length) parts.push(`(${inner.join(' · ')})`)
+  if (l.model && v.model) parts.push(v.model)
+  return parts.length ? parts.join(' | ') : null
+}
+// Desktop: the footer's mode labels join bare words with ` & `, so each figure is its own label.
+const labelsOf = (v: View, l: Line, routerOn: boolean): string[] => {
+  const out: string[] = []
+  if (l.context && v.usage) out.push(`context ${fmt(v.usage.used)}/${fmt(v.usage.window)}`)
+  const u = l.usage && !routerOn ? usageText(v.limits, l) : null
+  if (u) out.push(`usage ${u}`)
+  if (l.model && v.model) out.push(v.model)
+  return out
+}
 
 const MAX = 100_000
 const est = (chars: number) => Math.ceil(chars / 4)
@@ -40,6 +115,8 @@ type RouterCfg = {
   active?: string
   maxContext?: number
   systemPrompt?: { enabled?: boolean; useLean?: boolean; custom?: string }
+  /** mixed mode: a bare Claude name goes to Anthropic on the user's login (the router's own rule, mirrored) */
+  claudePassthrough?: boolean
   desktop?: { enabled?: boolean; aliases?: { id: string; provider: string; model: string }[] }
   providers?: Provider[]
 }
@@ -83,6 +160,7 @@ const namesOf = (p: Provider): string[] => {
 
 const isBgCall = (c: RouterCfg | null, model: string): boolean => {
   if (!c || !c.enabled) return false
+  if (c.claudePassthrough && normMain(model) === mainModel) return false
   const raw = model.trim().replace(/\[1m\]$/i, '')
   const comma = raw.indexOf(',')
   if (comma > 0) return raw.slice(comma + 1).trim().toLowerCase() === 'haiku'
@@ -110,6 +188,11 @@ const targetOf = (c: RouterCfg | null, model: string): { p: Provider; name: stri
     )
     if (p) return { p, name: raw.slice(comma + 1).trim() || namesOf(p)[0] || '' }
   }
+  // mixed mode: the router passes a bare Claude name to Anthropic untouched - no provider, no scaling,
+  // no real window of ours; a background haiku does so only while the last chosen model was a Claude one
+  if (c.claudePassthrough && !raw.includes(',') && (lower.startsWith('claude') || ALIASES.some((k) => lower === k))) {
+    if (!lower.includes('haiku') || actId === '' || actId === '@anthropic' || lower === mainModel) return null
+  }
   const fb = ps.find((x) => x.id === actId) ?? ps.find((x) => x.id === c.active) ?? ps[0]
   if (!fb) return null
   const isClaude = lower.startsWith('claude') || ALIASES.some((k) => lower === k)
@@ -121,6 +204,11 @@ const targetOf = (c: RouterCfg | null, model: string): { p: Provider; name: stri
   const fam = ALIASES.find((k) => lower.includes(k))
   return { p: fb, name: (fam ? fm[fam] : '') || namesOf(fb)[0] || raw }
 }
+
+// The session's own model (what /model picked), lowercased and without the [1m] suffix: a Haiku that is
+// the main model is not a background call, in the router's passthrough rule and in isBgCall below.
+let mainModel = ''
+const normMain = (m: string) => m.trim().replace(/\[1m\]$/i, '').toLowerCase()
 
 let home: string | null = null
 let cfg: RouterCfg | null = null
@@ -155,6 +243,11 @@ const loadRouter = async ($: EngineInterface): Promise<RouterCfg | null> => {
     return null
   }
 }
+
+// Mixed mode: this model goes to Anthropic untouched, so none of the router's figures (record, window,
+// scale) describe it - the engine's own window and usage are the truth.
+const passing = (c: RouterCfg | null, model: string): boolean =>
+  !!c && c.enabled === true && c.claudePassthrough === true && model.trim() !== '' && targetOf(c, model) === null
 
 const kOf = (c: RouterCfg | null, model: string): number => {
   if (!c || !c.enabled || !c.scaleUsage) return 1
@@ -257,6 +350,92 @@ let seenSeq = 0
 // one.
 let lastModel = ""
 
+// The /model list's own names: ccfg writes each router row into settings.json's modelPicker with a label
+// (`{ model: "local,qwen3.8-flash-next", label: "qwen4exp" }`), and that label is the model's title.
+let pickLabels: { [model: string]: string } = {}
+let pickSeen = -1
+const loadPickLabels = async ($: EngineInterface): Promise<void> => {
+  try {
+    const h = home || ''
+    if (!h) return
+    const path = `${h}/.claude/settings.json`
+    const st = await $.fs.stat(path)
+    if (pickSeen === st.mtimeMs) return
+    pickSeen = st.mtimeMs
+    const j = JSON.parse(await $.fs.read(path)) as { modelPicker?: { options?: { model?: string; label?: string }[] } }
+    const next: { [model: string]: string } = {}
+    for (const o of j.modelPicker?.options ?? []) {
+      if (o && typeof o.model === 'string' && typeof o.label === 'string' && o.label.trim())
+        next[o.model.trim().replace(/\[1m\]$/i, '').toLowerCase()] = o.label.trim()
+    }
+    pickLabels = next
+  } catch {
+    pickLabels = {}
+    pickSeen = -1
+  }
+}
+
+const FAMILY: { [k: string]: string } = { opus: 'Opus', sonnet: 'Sonnet', haiku: 'Haiku', fable: 'Fable' }
+// A Claude id made readable: `claude-sonnet-5-5` / `claude-opus-4-1-20250805` / `claude-3-5-sonnet-20241022`
+// / `sonnet` -> `Sonnet 5.5` / `Opus 4.1` / `Sonnet 3.5` / `Sonnet`. The engine hands a plugin no display
+// name for a model, so this is derived from the id; an id it cannot read is shown as it is.
+const claudeTitle = (raw: string): string => {
+  const id = raw.trim().toLowerCase().replace(/^(?:[a-z]+\.)?anthropic\./, '')
+  const fam = FAMILY[id]
+  if (fam) return fam
+  if (id === 'opusplan') return 'Opus Plan'
+  let m = /^claude-(opus|sonnet|haiku|fable)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?(?:-v\d+(?::\d+)?)?$/.exec(id)
+  if (m) return `${FAMILY[m[1] as string]} ${m[2]}${m[3] ? `.${m[3]}` : ''}`
+  m = /^claude-(\d+)(?:-(\d{1,2}))?-(opus|sonnet|haiku|fable)(?:-\d{8})?$/.exec(id)
+  if (m) return `${FAMILY[m[3] as string]} ${m[1]}${m[2] ? `.${m[2]}` : ''}`
+  return raw.trim()
+}
+
+// The title of the model a session names: through the router, the model the router resolves it
+// to (its own name, no provider prefix); otherwise the Claude id made readable (+ the 1M suffix).
+const titleOf = (c: RouterCfg | null, model: string): string | null => {
+  if (!model.trim()) return null
+  if (c && c.enabled) {
+    const t = targetOf(c, model)
+    if (t && t.name) {
+      // the /model row's label first (by the pair the router resolves to, then by the name asked for)
+      return (
+        pickLabels[`${t.p.id},${t.name}`.toLowerCase()] ??
+        pickLabels[normMain(model)] ??
+        t.name
+      )
+    }
+  }
+  const big = /\[1m\]\s*$/i.test(model) ? ' (1M)' : ''
+  return claudeTitle(model.replace(/\[1m\]\s*$/i, '')) + big
+}
+
+const LIMIT_KINDS = ['five_hour', 'seven_day']
+let limitsKey = '[]'
+// Only the subscription's windows count (a gateway's spend_limit is not the Anthropic plan).
+// An unchanged reading writes nothing, so the line is not redrawn for it.
+const setLimits = async ($: EngineInterface, rl: readonly Limit[] | undefined) => {
+  const next = (Array.isArray(rl) ? rl : []).filter((x) => LIMIT_KINDS.includes(x.kind))
+  const key = JSON.stringify(next.map((x) => [x.kind, x.percentUsed]))
+  if (key === limitsKey) return
+  limitsKey = key
+  await update($, limitsAtom, () => next)
+}
+
+let modelKey: string | null = null
+// The model the session names now: whether it goes THROUGH the router decides if the Anthropic
+// subscription's usage means anything (a Claude model in mixed mode does not go through it).
+let curModel = ''
+const isRouted = (c: RouterCfg | null, model = curModel): boolean => !!c && c.enabled === true && model !== '' && targetOf(c, model) !== null
+const setModel = async ($: EngineInterface, c: RouterCfg | null, model: string) => {
+  curModel = model
+  await loadPickLabels($)
+  const title = titleOf(c, model)
+  if (title === modelKey) return
+  modelKey = title
+  await update($, modelAtom, () => title)
+}
+
 const writeNow = ($: EngineInterface, snap: boolean) => {
   const used = base + Math.round(accOut * curRout + accIn * curRin)
   if (!snap && displayOf(used) === displayOf(shown)) {
@@ -266,22 +445,65 @@ const writeNow = ($: EngineInterface, snap: boolean) => {
   return update($, usageAtom, () => ({ window: win, used }))
 }
 
+// The /model pick (or Alt+P) lands in the session at once, but no step runs until the next prompt. The
+// drawing hooks ask the session for its model on every draw and show the pick right there: its title and
+// the window the fill is measured against. Drawing is pure - state (the atoms) cannot be written from a
+// render hook - so this only computes; the next step writes the atoms as usual. Plain module variables
+// (the model the figures follow, the window, the scale) are not state and follow the pick at once.
+const liveModel = async (
+  $: EngineInterface,
+  c: RouterCfg | null,
+): Promise<{ model: string; title: string | null; window: number } | null> => {
+  const m = await $.session.model().catch(() => '')
+  if (!m || m === curModel) return null
+  mainModel = normMain(m)
+  lastModel = m
+  await loadPickLabels($)
+  const pass = passing(c, m)
+  const w = pass ? await $.session.usage().then((x) => x.context.window).catch(() => 0) : realWin(c, m)
+  if (w > 0) {
+    win = w
+    curK = pass ? 1 : kOf(c, m)
+  }
+  return { model: m, title: titleOf(c, m), window: w }
+}
+
+// the view the line draws: the atoms' figures, with the model and window of a pick no step has seen yet
+const viewOf = async ($: EngineInterface, c: RouterCfg | null) => {
+  const v = await read($, viewValue)
+  const live = await liveModel($, c).catch(() => null)
+  if (!live) return { view: v, model: curModel }
+  return {
+    view: {
+      ...v,
+      model: live.title,
+      usage: v.usage && live.window > 0 ? { ...v.usage, window: live.window } : v.usage,
+    },
+    model: live.model,
+  }
+}
+
 export const register: Register = (on) => {
   on('session.start', async ($, e, next) => {
     const started = await next(e)
     try {
       const known = await $.session.usage({ breakdown: 'summary' })
       const c0 = await loadRouter($)
-      const rw0 = realWin(c0, known.context.breakdown?.model ?? '')
+      await setLimits($, known.rateLimits)
+      const m0 = known.context.breakdown?.model || (await $.session.model().catch(() => ''))
+      mainModel = normMain(m0)
+      await setModel($, c0, m0)
+      lastModel = m0 // a measure before the first step prices this model, not the router's fallback
+      const rw0 = realWin(c0, m0)
       win = rw0 > 0 ? rw0 : known.context.window
       // The engine's fill figures ride whatever scale the router put on them
       // (the meter's numbers are the router's Claude-scale output); back out
       // by k so base counts real tokens.
-      curK = kOf(c0, known.context.breakdown?.model ?? '')
+      curK = kOf(c0, m0)
       // The learned chars→tokens factors for the session's model (a fresh
       // process starts them at 1; seeds of engine figures are real units
       // already, only estimate seeds ride a ratio).
-      const stgt = targetOf(c0, known.context.breakdown?.model ?? '')
+      const stgt = targetOf(c0, m0)
       const skey = stgt ? `${stgt.p.id},${ctxKey(stgt.name)}` : ''
       curRin = skey ? ratioIn.get(skey) ?? 1 : 1
       curRout = skey ? ratioOut.get(skey) ?? 1 : 1
@@ -367,13 +589,17 @@ export const register: Register = (on) => {
     // real one off router.json (the measure's own window is Claude Code's
     // assumption, which a router replaces).
     const rw = realWin(cfg, lastModel)
-    if (rw > 0) win = rw
+    if (passing(cfg, lastModel)) {
+      // a Claude model on the subscription: Claude Code's window is the window
+      if (e.context.window > 0) win = e.context.window
+    } else if (rw > 0) win = rw
     if (e.context.tokens !== undefined) {
       base = Math.round(e.context.tokens / curK)
       accIn = 0
       accOut = 0
     }
     await writeNow($, e.context.tokens !== undefined)
+    await setLimits($, e.rateLimits).catch(() => {})
 
     return next(e)
   })
@@ -421,9 +647,16 @@ export const register: Register = (on) => {
     // our char/4 estimates already count real tokens. No router: k = 1 and
     // nothing changes — the old behavior.
     lastModel = e.model
-    curK = kOf(c, e.model)
+    if (c && c.claudePassthrough) mainModel = normMain(await $.session.model().catch(() => mainModel))
+    await setModel($, c, e.model).catch(() => {})
+    const pass = passing(c, e.model)
+    curK = pass ? 1 : kOf(c, e.model)
     const rw = realWin(c, e.model)
-    if (rw > 0) win = rw
+    if (pass) {
+      // no router record, no router scale: the engine's window and figures, unscaled
+      const w = await $.session.usage().then((x) => x.context.window).catch(() => 0)
+      if (w > 0) win = w
+    } else if (rw > 0) win = rw
     // The learned chars→tokens factors for this step's model (the pair the
     // router resolves it to): raw estimates ride them until this step's done
     // record teaches it better.
@@ -440,7 +673,8 @@ export const register: Register = (on) => {
       // this step's model (a background haiku call is not).
       if (!snapped) {
         snapped = true
-        const s = await contextPeek($, c)
+        // a passthrough step has no record: an older one (the provider model before it) is not this step's
+        const s = pass ? null : await contextPeek($, c)
         // (at, seq) orders records totally: a fast pair of requests can land in one
         // millisecond and Date.now() alone would then let an older record re-snap.
         if (s && (s.at > seenAt || (s.at === seenAt && s.seq > seenSeq)) &&
@@ -479,7 +713,7 @@ export const register: Register = (on) => {
         // estimate line's base.
         const u = chunk.usage
         if (u) {
-          const s = await contextPeek($, c)
+          const s = pass ? null : await contextPeek($, c)
           if (s && s.done && s.usage && s.at === seenAt && s.seq === seenSeq) {
             // ratioIn converts OUR char/4 figures to real tokens, so it learns against
             // the record's un-calibrated chars/4 (the same unit), never against its
@@ -540,25 +774,26 @@ export const register: Register = (on) => {
   })
 
   // The desktop app draws no `tail` on the hint line (the terminal keeps it alone), so
-  // there the counter rides the footer's mode labels instead — `SessionMode` is raised
+  // there the figures ride the footer's mode labels instead - `SessionMode` is raised
   // on terminal and desktop, and the terminal already has its tail, so only desktop
-  // takes the label. A rewrite of `modes` carries every label the engine drew.
+  // takes the labels. A rewrite of `modes` carries every label the engine drew.
   on('ui.render', { component: 'SessionMode' }, async ($, e, next) => {
     if (e.surface !== 'desktop') {
       return next(e)
     }
 
-    const label = await read($, modeValue)
-    if (label === null) {
-      return next(e)
-    }
+    const l = await loadLine($)
+    const rc = await loadRouter($)
+    const { view, model } = await viewOf($, rc)
+    const labels = labelsOf(view, l, isRouted(rc, model))
 
     const modes = e.props as { modes: readonly string[] }
-    if (modes.modes.includes(label)) {
+    const add = labels.filter((x) => !modes.modes.includes(x))
+    if (add.length === 0) {
       return next(e)
     }
 
-    return next({ ...e, props: { ...e.props, modes: [...modes.modes, label] } })
+    return next({ ...e, props: { ...e.props, modes: [...modes.modes, ...add] } })
   })
 
   on('ui.render', { component: 'PromptHint' }, async ($, e, next) => {
@@ -566,7 +801,10 @@ export const register: Register = (on) => {
       return next(e)
     }
 
-    const tail = await read($, tailValue)
+    const l = await loadLine($)
+    const rc = await loadRouter($)
+    const { view, model } = await viewOf($, rc)
+    const tail = tailOf(view, l, isRouted(rc, model))
     if (tail === null) {
       return next(e)
     }
@@ -575,7 +813,7 @@ export const register: Register = (on) => {
 
     // While a turn runs and the person starts typing a draft, the engine's
     // own draft hint (`enter joins the running turn`) rewrites the tail
-    // slot, which displaces our counter from the line. In exactly that
+    // slot, which displaces our line from it. In exactly that
     // state ride it on the line instead: a rewritten `hint` draws with the
     // line, and nothing else touches it.
     if (props.isDraft && props.isWorking) {

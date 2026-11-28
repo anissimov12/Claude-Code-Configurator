@@ -38,7 +38,8 @@ export const CHANGELOG: { ver: string; notes: string[] }[] = [
       "System Prompt Replacer (NEW): the router sends ccfg's own system prompt instead of Claude Code's - a nano-style editor, a Lean copy, and a record of the live prompt Claude Code really sends",
       "Claude Desktop Router (BETA): one stable fake claude-... ID per model, so any provider works in Claude Code Desktop; Copy Gateway URL gives the exact base URL to paste (no /v1)",
       "Extra (plugins) (NEW): a main-menu screen for ccfg's plugins (the app's own marketplace): Enter - install/on/off, d - delete; the registry stays Claude Code's",
-      "auto-continue and context-counter (NEW): -IM_END- as the last token ends the work, /autocontinue switches the check; context-counter draws (used/total) from the new Context API (GET /v1/context)",
+      "auto-continue and statusline (NEW): -IM_END- as the last token ends the work, /autocontinue switches the check; statusline draws (context · subscription usage) | model title on the hint line, switched in Extra → statusline → s (context from the new Context API, GET /v1/context)",
+      "Claude via subscription (NEW): Claude models go to Anthropic on your own login, untouched, while provider rows still use the router; settings.json carries only the x-ccfg-token header, no key",
       "Auth: one key path now (apiKeyHelper, not env), so Claude Code's \"both keys set\" warning is gone",
       "Router scales the usage meter to the model's real context window (200k, or 1M for a [1m] row): hot reload, no restart",
       "Claude Tools Hooker (renamed from Enable): risky tools carry their own warning; system-prompt logging lives here now",
@@ -252,6 +253,16 @@ export function withLoginHelper(cfg: Json, on: boolean, r = loadRouter()): Json 
   const next: Json = structuredClone(cfg);
   const viaRouter = next.env?.ANTHROPIC_BASE_URL === routerUrl(r);
   const foreign = next.apiKeyHelper !== undefined && !isOurApiKeyHelper(next.apiKeyHelper);
+  if (viaRouter && r.enabled && r.claudePassthrough) {
+    // mixed mode: the user's own Claude login must stay in charge, so neither of the two key paths
+    // may exist (a helper or an env token would put Claude Code on key auth); a foreign helper is his
+    if (isOurApiKeyHelper(next.apiKeyHelper)) delete next.apiKeyHelper;
+    if (next.env) {
+      delete next.env.ANTHROPIC_AUTH_TOKEN;
+      if (!Object.keys(next.env).length) delete next.env;
+    }
+    return next;
+  }
   if (on) {
     if (foreign) return next; // the user's own helper and his own token path - hands off
     // the env token wins over an older helper (it is the more recent edit), an existing

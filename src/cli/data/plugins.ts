@@ -23,6 +23,9 @@ import { fileURLToPath } from "node:url";
 
 export const MARKETPLACE = "ccfg";
 
+/** plugins that changed their name: an install under the old one is migrated to the new (see migrateRenamed) */
+export const RENAMED: Record<string, string> = { "context-counter": "statusline" };
+
 /** The shipped plugins folder: <root>/plugins (source repo, npm package, exe next to its files).
  * Source runs locate it from this file's own folder (src/cli/data → the repo root), which works the
  * same under bun and Node and from any cwd. The compiled binary is located by its virtual-FS main
@@ -173,6 +176,8 @@ export type Probe = {
   sourcePath: string | null;
   marketplaceAdded: boolean;
   cliInstalled: { id: string; version: string; enabled: boolean; readFromFolder: string }[];
+  /** installed under a name this build renamed (context-counter → statusline) */
+  legacy: { id: string; enabled: boolean; readFromFolder: string; renamedTo: string }[];
   plugins: PluginState[];
   /** at least one catalog plugin can be (re)installed from these files */
   installable: number;
@@ -193,6 +198,7 @@ export async function probePlugins(root = pluginsRoot()): Promise<Probe> {
     sourcePath,
     marketplaceAdded: false,
     cliInstalled: [],
+    legacy: [],
     plugins: [],
     installable: 0,
   };
@@ -232,11 +238,16 @@ export async function probePlugins(root = pluginsRoot()): Promise<Probe> {
       !!rec && !!rec.readFromFolder && normPath(rec.readFromFolder) !== normPath(join(root, c.name));
     return { name: c.name, id, description: c.description, installed: !!rec, enabled: !!rec?.enabled, version: rec?.version ?? c.version, available, stale };
   });
+  const legacy = installed
+    .map((x) => ({ ...x, name: x.id.replace(/@.*$/, "") }))
+    .filter((x) => RENAMED[x.name] && !catalog.some((c) => c.name === x.name))
+    .map((x) => ({ id: x.id, enabled: x.enabled, readFromFolder: x.readFromFolder, renamedTo: RENAMED[x.name]! }));
   return {
     ...base,
     ok: true,
     marketplaceAdded: added,
     cliInstalled: installed,
+    legacy,
     plugins,
     installable: plugins.filter((p) => p.available).length,
   };
@@ -306,4 +317,38 @@ export async function removePlugin(id: string, lastOfMarketplace: boolean): Prom
   return outcome(m)
     ? { ok: true, text: "", removedMarketplace: true }
     : { ok: true, text: `marketplace not removed: ${failText(m)}`, removedMarketplace: false };
+}
+
+/**
+ * A plugin this build renamed (context-counter → statusline) stays installed under its old name,
+ * pointing at a folder that no longer exists. Uninstall it and, when it was on, install the new
+ * one in its place (re-adding the marketplace first when the old registry path is not this
+ * build's). The marketplace declaration is never removed here: the new plugin needs it.
+ */
+export async function migrateRenamed(
+  probe: Probe,
+  sourcePath: string,
+  root = pluginsRoot(),
+): Promise<{ ok: boolean; text: string }> {
+  const notes: string[] = [];
+  for (const old of probe.legacy) {
+    const name = old.id.replace(/@.*$/, "");
+    const r = await removePlugin(old.id, false);
+    if (!r.ok) return { ok: false, text: `${name}: ${r.text}` };
+    const target = probe.catalog.find((c) => c.name === old.renamedTo);
+    const present = probe.cliInstalled.some((x) => x.id === `${old.renamedTo}@${MARKETPLACE}`);
+    if (!old.enabled || !target || present) {
+      notes.push(`${name} removed (renamed to ${old.renamedTo})`);
+      continue;
+    }
+    const stale = !old.readFromFolder || normPath(old.readFromFolder) !== normPath(join(root, name));
+    if (stale && probe.marketplaceAdded) {
+      const rp = await reinstallMarketplace(sourcePath);
+      if (!rp.ok) return { ok: false, text: `${name}: marketplace re-add failed: ${rp.text}` };
+    }
+    const ri = await installPlugin(`${old.renamedTo}@${MARKETPLACE}`, sourcePath);
+    if (!ri.ok) return { ok: false, text: `${old.renamedTo}: ${ri.text}` };
+    notes.push(`${name} → ${old.renamedTo}`);
+  }
+  return { ok: true, text: notes.join(", ") };
 }

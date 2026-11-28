@@ -1,7 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 
 const HINT = {
-  plugin: 'context-counter',
+  plugin: 'statusline',
   component: 'PromptHint',
   requestId: 'hint',
   props: { isDraft: false, isWorking: false, hint: 'ctrl+c to copy' },
@@ -304,13 +304,13 @@ test('a router snaps the fill to its own figures at the first step', async ($, o
   // The record's epoch (16:30, this session's) replaces the seed at the
   // first chunk with its real-unit estimate (57.7k); the stop chunk's done
   // record then stands exact at 60.2k.
-  expect((await ui.find({ type: 'Text' }))?.text).toBe('ctrl+c to copy (60.2k/262.1k)')
+  expect((await ui.find({ type: 'Text' }))?.text).toBe('ctrl+c to copy (60.2k/262.1k) | qwen')
 
   for await (const c of $.turn.step({ turnId: 't1', index: 1, model: 'local,qwen', messageCount: 3 })) void c
   // No newer record: no re-snap. The streamed 4000 chars ride the output
   // ratio the first step learned (the done record's 1180 actual over its
   // 1000 streamed estimate: 1.126) instead of raw chars/4: 61.3k.
-  expect((await ui.find({ type: 'Text' }))?.text).toBe('ctrl+c to copy (61.3k/262.1k)')
+  expect((await ui.find({ type: 'Text' }))?.text).toBe('ctrl+c to copy (61.3k/262.1k) | qwen')
   await ui.unmount()
 })
 
@@ -356,7 +356,7 @@ test('the seed prices the prompt the router replaces, not the engine\'s', async 
   // an engine estimate, not a router-scaled figure - never divided by k), and
   // our own estimate of the router's 2000-char custom text adds 500 tokens:
   // 1.5k, drawn on the model's real 262.1k window.
-  expect((await ui.find({ type: 'Text' }))?.text).toBe('ctrl+c to copy (1.5k/262.1k)')
+  expect((await ui.find({ type: 'Text' }))?.text).toBe('ctrl+c to copy (1.5k/262.1k) | qwen')
   await ui.unmount()
 })
 
@@ -439,7 +439,7 @@ test('a background haiku step passes the main counter by: its record never becom
 
   for await (const c of $.turn.step({ turnId: 't1', index: 1, model: 'local,qwen', messageCount: 3 })) void c
   // only the main step peeks; its record snaps (60k) and its streamed body rides on
-  expect((await ui.find({ type: 'Text' }))?.text).toBe('ctrl+c to copy (61k/262.1k)')
+  expect((await ui.find({ type: 'Text' }))?.text).toBe('ctrl+c to copy (61k/262.1k) | qwen')
   expect(peeks).toBe(1)
   await ui.unmount()
 })
@@ -521,6 +521,6 @@ test('a 1M riding the beta header (no [1m] in the name) scales by the record, no
   for await (const c of $.turn.step({ turnId: 't1', index: 0, model: 'local,qwen', messageCount: 2 })) void c
   // the record's scale (3.077) replaces kOf's 0.615: the engine's stop figures ride
   // back at it - 42000/3.076923 = 13.7k. With kOf alone they would land at 68.3k.
-  expect((await ui.find({ type: 'Text' }))?.text).toBe('ctrl+c to copy (13.7k/325k)')
+  expect((await ui.find({ type: 'Text' }))?.text).toBe('ctrl+c to copy (13.7k/325k) | qwen')
   await ui.unmount()
 })

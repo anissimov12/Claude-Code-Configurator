@@ -87,6 +87,12 @@ export interface RouterConfig {
   scaleUsage: boolean;
   /** hard cap on the context window of every model, in tokens (0 = no cap) */
   maxContext: number;
+  /** Claude models (bare `sonnet`/`opus`/`haiku`/`claude-...` names, no `provider,` binding) go to
+   *  Anthropic untouched, on the user's own subscription login; `provider,model` rows still go to the
+   *  providers. Needs the login: settings.json then carries no router key, only the x-ccfg-token header. */
+  claudePassthrough: boolean;
+  /** where passthrough requests go ("" = https://api.anthropic.com) */
+  anthropicUrl?: string;
   /** keep an apiKeyHelper in settings.json so Claude Code does not nag "Not logged in" */
   hideLogin: boolean;
   /** Windows autostart choice as the user left it in the Autostart row (undefined = never decided);

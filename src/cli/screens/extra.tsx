@@ -7,7 +7,7 @@
  * Rows are ccfg's marketplace catalog (plugins/.claude-plugin/marketplace.json) crossed with
  * `claude plugin list --json`, probed by the app. Enter installs a plugin not in Claude Code yet,
  * and on an installed one it flips enabled/disabled (the enabledPlugins key — Claude Code writes it
- * itself); d uninstalls, and Claude Code removes its copy of the plugin, taking the marketplace
+ * itself); d uninstalls (after a second d), a separate row (or s) opens the statusline plugin's settings, and Claude Code removes its copy of the plugin, taking the marketplace
  * declaration with it when the plugin was the marketplace's last one. Hooks load at session start
  * only: every change lands at the next Claude Code start, and the hint says so. */
 
@@ -32,18 +32,27 @@ export function ExtraScreen({
   probe,
   onToggle,
   onRemove,
+  onConfigure,
   onBack,
 }: {
   probe: Probe;
   onToggle: (p: PluginState) => void;
   onRemove: (p: PluginState) => void;
+  onConfigure: (p: PluginState) => void;
   onBack: () => void;
 }) {
   const { rows, columns } = useTerminal();
-  const hint = `${NAV_HINT} · Enter - install/on/off · d - delete · restart Claude Code to apply`;
   // the cursor row's plugin shows its own manifest description under the list
   const [at, setAt] = useState(0);
   const focused = probe.plugins[at];
+  // only the statusline plugin has settings of its own (statusline.json)
+  const configurable = (p?: PluginState) => p?.name === "statusline" && p.installed;
+  // d removes the plugin from Claude Code entirely (on/off is Enter): it asks for a second d
+  const [confirm, setConfirm] = useState<string | null>(null);
+  const armed = confirm !== null && confirm === focused?.name;
+  const hint = armed
+    ? `Uninstall ${confirm} completely? d - yes, delete · any other key - cancel`
+    : `${NAV_HINT} · Enter - install/on/off · d - uninstall (asks first) · restart Claude Code to apply`;
   const { reserved, showHint, showNote } = chromeFor({
     rows,
     columns,
@@ -56,7 +65,15 @@ export function ExtraScreen({
   useInput(
     (input, key) => {
       const plain = !key.meta && !key.ctrl && input.length === 1;
-      if (plain && input === "d" && focused?.installed) onRemove(focused);
+      if (plain && input === "d" && focused?.installed) {
+        if (armed) {
+          setConfirm(null);
+          onRemove(focused);
+        } else setConfirm(focused.name);
+        return;
+      }
+      if (confirm !== null) setConfirm(null); // any other key cancels the pending uninstall
+      if (plain && input === "s" && focused && configurable(focused)) onConfigure(focused);
     },
     { isActive: probe.ok }, // no d on the "claude CLI not on PATH" note screen
   );
@@ -70,6 +87,10 @@ export function ExtraScreen({
       onSelect: () => onToggle(p),
       onRight: () => onToggle(p),
     })),
+    // the statusline plugin's settings get a row of their own: a hidden key is easy to miss
+    ...(probe.plugins.some(configurable)
+      ? [{ label: "⚙ Statusline settings", value: "what the line under the prompt shows", onSelect: () => onConfigure(probe.plugins.find(configurable)!) }]
+      : []),
     { label: "← Back", onSelect: onBack },
   ];
 
@@ -104,7 +125,7 @@ export function ExtraScreen({
             />
           </Box>
           {showNote && focused?.description ? <Hint>{focused.description}</Hint> : null}
-          {showHint ? <Hint>{hint}</Hint> : null}
+          {showHint || armed ? <Hint>{hint}</Hint> : null}
         </>
       )}
     </Box>

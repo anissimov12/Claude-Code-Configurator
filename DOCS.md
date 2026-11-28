@@ -191,6 +191,33 @@ is installed. The `●` marker next to a provider means "the provider of the cho
 
 > **Restart Claude Code after turning the router on or off** — it reads `settings.json` at launch.
 
+### 5.1a `Claude via subscription` (NEW) — Claude models on your own login
+
+Mixed mode: **Claude models go to Anthropic on your own subscription (Pro/Max/Team/Enterprise);
+`provider,model` rows still go to the router's providers.** Off by default; needs a Claude login
+(`claude` signed in — ccfg reads `~/.claude/.credentials.json`, so on macOS, where the login lives
+in the keychain, the row cannot find it).
+
+- **What changes in `settings.json`** (while the router is on): no key of ours at all — no
+  `ANTHROPIC_AUTH_TOKEN`, no `apiKeyHelper` (either would put Claude Code on key auth and drop
+  the login). `ANTHROPIC_BASE_URL` is still the router; the router is told apart by a header Claude
+  Code adds to every request through `ANTHROPIC_CUSTOM_HEADERS`: `x-ccfg-token: <router token>`.
+  Your own header lines stay; turning the router off removes only ours. `Hide "Not logged in"
+  notice` has nothing to hide here (you are logged in) and does nothing in this mode.
+- **Which requests pass through**: a bare Claude name — `sonnet` / `opus` / `haiku` / `claude-…`,
+  also with `[1m]` — and `count_tokens` and any other `/v1/…` / `/api/…` route Claude Code calls. The
+  body and **every header go to Anthropic as they came** (only `x-ccfg-token` is dropped), the answer
+  — status, rate-limit headers, SSE stream — comes back as it is. Nothing is converted, scaled,
+  filtered or logged (the login token is never logged or stored). The System Prompt Replacer, Tools
+  Hooker and the WebSearch hook skip these requests (Claude's own `web_search` stays Anthropic's).
+- **Background `haiku` calls** (chat titles, summaries) are not a choice of their own: they follow
+  the model chosen **last** — Claude → Anthropic, a provider row → that provider's `haiku` slot.
+  `router.active` holds `@anthropic` while the last choice was a Claude model.
+- **Statusline**: with a Claude model the usage part (`5h 23%`) is shown, the window is Claude's own;
+  with a provider row it is the model's real window and no usage.
+- **Limits**: the router must be running for the Claude models too (one more reason for Autostart);
+  Claude Desktop fake IDs always go to their provider; `GET /v1/models` lists only the router's rows.
+
 ### 5.2 `Autostart` (Windows and Linux)
 
 Writes a key to `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` → `ClaudeConfigRouter`,
@@ -747,7 +774,7 @@ so a npm update that deletes the old folder cannot leave dead paths behind.
 **Claude Code CLI (terminal) is the surface these plugins are built and tested for** — both work
 there fully. **Claude Code Desktop** is supported too (its own test files: `desktop.test.tsx` in
 each plugin folder): the hooks run identically there, and the two places the drawing differs are
-covered — Desktop draws no `tail` on the hint line, so `context-counter` puts its numbers on the
+covered — Desktop draws no `tail` on the hint line, so `statusline` puts its numbers on the
 footer's mode labels there (the `SessionMode` line at the right of the prompt footer); Desktop
 *does* draw a transcript row from `$.ui.place`, so `auto-continue`'s verdict stays a row there and
 never becomes a toast.
@@ -758,18 +785,37 @@ extension's surface (tested in `plugins/auto-continue/auto-continue.test.tsx`, a
 session — the check blocks and releases exactly as on the terminal). The verdict row has no
 canvas there, so it lands as the notification-bar line (the toast's scrollback form).
 
-`context-counter` is the plugin that does **not** carry over to the extension: the extension draws
+`statusline` is the plugin that does **not** carry over to the extension: the extension draws
 neither the hint line's `tail` nor the footer mode labels, so there is nothing for it to draw on —
 installing it there is harmless and simply shows nothing.
 
-So: **terminal — both; Desktop — both; extension — auto-continue only, context-counter shows
+So: **terminal — both; Desktop — both; extension — auto-continue only, statusline shows
 nothing.** Extra itself (install / on-off / delete) works from any machine — it drives Claude
 Code's own plugin registry, which every surface reads.
 
-### Plugin: context-counter
+### Plugin: statusline
 
-Shows the live context fill — **`(used/total)`** — at the end of the hint line under the prompt
-input, in real token units (`12.5k/128k`).
+(renamed from `context-counter`: ccfg moves an existing install over on the next start.) The line
+at the end of the hint line under the prompt input:
+**`(12.5k/128k · 5h 23%) | Sonnet 5.5`**
+
+- **Context** — the live context fill, `(used/total)`, in real token units (details below).
+- **Usage** — only with an **Anthropic subscription** (Pro/Max/Team/Enterprise): the share of the
+  rate-limit window used, `5h` and/or `7d`, inside the same brackets after a `·` divider. It comes
+  from the rate-limit windows Claude Code reports; with no subscription (API key, custom endpoint,
+  router on) there are none, and ccfg does not even list the setting.
+- **Model title** — after the brackets, behind a `|`: through the router, the model name the router
+  resolves the pick to (no provider prefix); otherwise the Claude id made readable
+  (`claude-sonnet-5-5` → `Sonnet 5.5`, `claude-opus-4-1-20250805[1m]` → `Opus 4.1 (1M)`). Claude Code
+  exposes no display name to plugins, so the Claude title is derived from the id; an id it cannot
+  read is shown as it is.
+- **Settings** — ccfg: *Extra → statusline → `s`* (each part on/off, the usage window: 5-hour /
+  7-day / both). Saved to `~/.claude-config/statusline.json` (all on by default); the plugin
+  re-reads it on every draw, so it applies **without restarting Claude Code**. On Desktop each
+  figure is its own footer label (`context …`, `usage …`, the model title). The text is dim like the
+  rest of the hint line: a plugin's `tail` carries no colour.
+
+The context figure in detail:
 
 - It reads **`GET /v1/context`** from the router (§9): the provider/model the last real
   `/v1/messages` resolved to, the model's **real capped window** (never the 200k/1M Claude Code
@@ -898,7 +944,7 @@ curl http://127.0.0.1:3456/health
 | `✚ Extra` says `no claude CLI` | `claude` is not on PATH (the plugin CLI needs v2.1.318+). Install/launch Claude Code once, then reopen Extra |
 | A plugin row reads `installed · from an older ccfg folder` | a npm update deleted the folder the registry points at. `Enter` on the row re-pins it to this ccfg's files, then restart Claude Code; `ccfg --plugins-probe` shows what the registry answers |
 | A plugin's hooks do nothing | Claude Code was not restarted — a plugin's hooks load at the next start only (see §14) |
-| context-counter shows nothing | the router is off, or the model does not go through it — the counter reads the router's `GET /v1/context` (§13) |
+| statusline shows nothing | the router is off, or the model does not go through it — the counter reads the router's `GET /v1/context` (§13) |
 | Model behaves strangely / not like Claude | check what actually goes upstream (§15, last part): a `System Prompt` replacement or a provider-specific prompt can change behaviour; `ToolSearch` disabled is also a common cause — see §7 |
 | Claude Code Desktop cannot connect | check: the router is running, `Claude Desktop Router` is on, Desktop has `http://127.0.0.1:3456` (**no `/v1` at the end**) and the right `sk-router-…`, and its Model List holds the **fake** IDs. The exact failure Desktop shows for a wrong URL/key/ID is "There's an issue with the selected model …" — every such refusal now appears in `router.log` as a `REFUSED …` line, and a `/v1/v1/...` request is served (with one hint line in the log) |
 | Windows: the router did not come up after a reboot | check `Router → Autostart` (it should be on) and that `autostart.vbs` was not deleted |
@@ -956,7 +1002,7 @@ src/
 
 plugins/                    ccfg's own marketplace (shipped in the npm package, next to bin/)
 ├─ .claude-plugin/marketplace.json
-├─ context-counter/         hooks/register.tsx — the (used/total) hint from GET /v1/context
+├─ statusline/              hooks/register.tsx — (context · usage) | model on the hint line (GET /v1/context, statusline.json)
 └─ auto-continue/           hooks/register.tsx — the -IM_END- Stop check + /autocontinue
 ```
 

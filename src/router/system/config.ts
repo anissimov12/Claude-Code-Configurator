@@ -177,6 +177,11 @@ export function loadRouter(): RouterConfig {
     active: providers.some((p) => p.id === raw.active) ? raw.active : (providers[0]?.id ?? ""),
     scaleUsage: raw.scaleUsage !== false,
     maxContext: Number(raw.maxContext) >= 1024 ? Math.floor(Number(raw.maxContext)) : 0,
+    claudePassthrough: raw.claudePassthrough === true,
+    anthropicUrl:
+      typeof raw.anthropicUrl === "string" && /^https?:\/\//.test(raw.anthropicUrl.trim())
+        ? raw.anthropicUrl.trim()
+        : undefined,
     hideLogin: raw.hideLogin === true,
     autostart: typeof raw.autostart === "boolean" ? raw.autostart : undefined,
     suffix1m: raw.suffix1m === true,

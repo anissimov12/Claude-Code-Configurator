@@ -11,7 +11,8 @@ import type { AnyObj, RouterConfig, RouterProvider } from "../system/types";
 import { parseTools, isServerSearchTool } from "../tools/parse";
 import { recordTools } from "../tools/catalog";
 import { applyToolFilter } from "../tools/filter";
-import { getLastProvider, modelNames, resolveModel, setLastProvider } from "../network/models";
+import { ANTHROPIC_ACTIVE, getLastProvider, isPassthrough, modelNames, resolveModel, setLastProvider } from "../network/models";
+import { forwardToAnthropic } from "./passthrough";
 import { capWindow, contextFor, contextView, factorFor, knownContext, manualContext, nativeFor, noteArrival, noteCompletion, scaleFor, scaleTok, type ServedRec } from "../network/context";
 import { desktopError, desktopTarget } from "../network/desktop";
 import { buildUpstream, systemText } from "../convert/request";
@@ -86,15 +87,25 @@ export function resolveTarget(
   return resolveModel(cfg, incoming, prefer);
 }
 
-export async function handleMessages(req: Request, cfg: RouterConfig): Promise<Response> {
+export async function handleMessages(req: Request, cfg: RouterConfig, search = ""): Promise<Response> {
+  const text = await req.text();
   let body: AnyObj;
   try {
-    body = await req.json();
+    body = JSON.parse(text);
   } catch {
     return errorResponse(400, "Invalid JSON body");
   }
 
   const incoming = str(body.model);
+
+  // Mixed mode: a real Claude model goes to Anthropic as it came (the user's own login rides in the
+  // request) - before the WebSearch hook, which would answer Claude's own web_search locally. A main
+  // Claude request becomes "the model chosen last", so the background haiku calls follow it.
+  const mainThread = Array.isArray(body.tools) && body.tools.length > 0; // a background haiku call has no tools
+  if (isPassthrough(cfg, incoming, getLastProvider(), mainThread)) {
+    if (!/haiku/i.test(incoming) || mainThread) setLastProvider(ANTHROPIC_ACTIVE);
+    return forwardToAnthropic(req, cfg, "/v1/messages", search, text, `${incoming || "(none)"} -> anthropic`);
+  }
 
   // WebSearch hook: the nested web_search call never reaches the LLM provider,
   // a search provider answers it in the Anthropic server-tool format
@@ -243,9 +254,17 @@ export async function handleRequest(
     req.headers.get("x-api-key") ??
     req.headers.get("authorization")?.replace(/^Bearer\s+/i, "") ??
     "";
+  // The router's key: the usual x-api-key / Bearer, or - in mixed mode, where the Authorization
+  // header carries the user's own Claude login - the x-ccfg-token header Claude Code adds to every request.
   // a wrong key used to be invisible in the log: Claude Desktop with a mistyped gateway key
   // just "did not work". The path rides along - it says which client and which route knocked.
-  if (given !== cfg.token) return refuse(401, `Invalid router token (${req.method} ${path})`);
+  if (given !== cfg.token && req.headers.get("x-ccfg-token") !== cfg.token)
+    return refuse(
+      401,
+      /^sk-ant-/i.test(given)
+        ? `Claude login without the router header (${req.method} ${path}) - turn the router off and on in ccfg`
+        : `Invalid router token (${req.method} ${path})`,
+    );
 
   if (req.method === "POST" && path === "/__shutdown") {
     setTimeout(() => process.exit(0), 100);
@@ -282,7 +301,7 @@ export async function handleRequest(
   }
 
   if (req.method === "GET" && path === "/v1/context") {
-    // the live context view for plugins (the context-counter plugin polls it each
+    // the live context view for plugins (the statusline plugin polls it each
     // turn step): the last real /v1/messages request that reached this router, with
     // its binding, the REAL capped window the model has (never the 200k/1M Claude
     // Code assumes), and the fill in REAL units - the router's estimate of what that
@@ -309,7 +328,17 @@ export async function handleRequest(
   }
 
   if (req.method === "POST" && path === "/v1/messages/count_tokens") {
-    const body = await req.json().catch(() => ({}));
+    const rawBody = await req.text();
+    const body = (() => {
+      try {
+        return JSON.parse(rawBody);
+      } catch {
+        return {};
+      }
+    })();
+    // a Claude model in mixed mode is counted by Anthropic itself
+    if (isPassthrough(cfg, str(body.model), getLastProvider(), Array.isArray(body.tools) && body.tools.length > 0))
+      return forwardToAnthropic(req, cfg, path, url.search, rawBody, `${str(body.model) || "(none)"} COUNT_TOKENS -> anthropic`);
     let k = 1;
     const t = resolveTarget(cfg, str(body.model), getLastProvider());
     if (cfg.scaleUsage && t && "provider" in t)
@@ -328,7 +357,14 @@ export async function handleRequest(
     return Response.json({ input_tokens: reported });
   }
 
-  if (req.method === "POST" && path === "/v1/messages") return handleMessages(req, cfg);
+  if (req.method === "POST" && path === "/v1/messages") return handleMessages(req, cfg, url.search);
+
+  // Mixed mode: any other Anthropic API route Claude Code uses with its base URL is the user's own
+  // call - it goes to Anthropic as it is (the router's x-ccfg-token above is what let it in)
+  if (cfg.claudePassthrough && /^\/(v1|api)\//.test(path)) {
+    const body = req.method === "GET" || req.method === "HEAD" ? undefined : await req.arrayBuffer();
+    return forwardToAnthropic(req, cfg, path, url.search, body, `${req.method} ${path} -> anthropic`);
+  }
 
   return refuse(404, `Unknown route: ${req.method} ${path}`);
 }

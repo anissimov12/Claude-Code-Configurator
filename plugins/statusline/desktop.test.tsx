@@ -3,14 +3,14 @@ import { expect, test } from 'claude-code/testing'
 // The desktop shape: no `tail` on the hint line (the terminal draws it alone), so the
 // counter rides the footer's mode labels there; the terminal keeps its tail and no label.
 const MODE = {
-  plugin: 'context-counter',
+  plugin: 'statusline',
   component: 'SessionMode',
   requestId: 'modes',
   props: { modes: ['focus'] },
 } as const
 
 const HINT = {
-  plugin: 'context-counter',
+  plugin: 'statusline',
   component: 'PromptHint',
   requestId: 'hint',
   props: { isDraft: false, isWorking: false, hint: 'ctrl+c to copy' },

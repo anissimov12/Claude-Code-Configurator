@@ -31,6 +31,7 @@ import {
 } from "../../router";
 import { readPicker, writePicker } from "../data/picker";
 import { routerEnvOff, routerEnvOn, activeOf } from "../data/router";
+import { claudeLogin } from "../data/subscription";
 import { ALIASES } from "../data/providers";
 import { spSummary } from "../data/sp";
 import { Form, type FieldDef } from "../ui/form";
@@ -79,6 +80,7 @@ const ROUTER_NOTE =
   "Claude Code -> router (127.0.0.1) -> your OpenAI-compatible provider, translated live. " +
   "The active provider is the one the chosen model is bound to (pick it in /model; set the binding in Model list). " +
   "Scale usage: Claude Code sees token usage relative to each model's real context window, so its meter and auto-compact follow the model. " +
+  "Claude via subscription: Claude models (sonnet/opus/haiku/claude-...) go to Anthropic on your own login, untouched; only provider,model rows use the router's providers. " +
   "Restart Claude Code after turning the router on/off.";
 
 function LogScreen({ onBack }: { onBack: () => void }) {
@@ -252,6 +254,29 @@ export function RouterScreen({
         setAuto(autostartInstalled());
         notify(ok, ok ? `Autostart: on - router starts hidden with ${isWin ? "Windows" : "your desktop session"}` : "Autostart: could not write the startup entry");
       }
+    });
+
+  /* Mixed mode: Claude models ride the user's own subscription through the router, `provider,model`
+   * rows still go to the providers. Needs the Claude login; while the router is on, settings.json is
+   * rewritten at once (no key of ours any more, only the router header), so Claude Code restarts. */
+  const togglePassthrough = () =>
+    run(async () => {
+      const on = !router.claudePassthrough;
+      if (on && !claudeLogin())
+        return notify(false, "No Claude subscription login found - run `claude`, sign in with Pro/Max, then try again");
+      const next: RouterConfig = { ...router, claudePassthrough: on };
+      if (!router.enabled) {
+        if (setRouter(next)) notify(true, `Claude via subscription: ${on ? "on" : "off"} - applies when the router is on`);
+        return;
+      }
+      const env = routerEnvOn(cfg, next);
+      next.backupHelper = env.backupHelper || next.backupHelper;
+      if (!setRouter(next)) return; // router.json first: commit() reads it for the key path
+      if (!commit(env.cfg, "")) {
+        setRouter(router);
+        return;
+      }
+      notify(true, `Claude via subscription: ${on ? "on" : "off"} - restart Claude Code`);
     });
 
   const toggleScale = () => {
@@ -596,6 +621,15 @@ export function RouterScreen({
         onSelect: toggle,
         onLeft: toggle,
         onRight: toggle,
+      },
+      {
+        label: "Claude via subscription",
+        badge: "(NEW)",
+        flag: router.claudePassthrough,
+        value: <Text dimColor>{router.claudePassthrough ? "Claude models use your login" : "all models go to providers"}</Text>,
+        onSelect: togglePassthrough,
+        onLeft: togglePassthrough,
+        onRight: togglePassthrough,
       },
       {
         label: "Autostart",

@@ -248,7 +248,7 @@ export const capWindow = (w: number, cfg: Pick<RouterConfig, "maxContext">) =>
 export const scaleFor = (window: number, native = NATIVE_WINDOW) => (window > 0 ? native / window : 1);
 export const scaleTok = (n: number, k: number) => (k === 1 || n <= 0 ? n : Math.max(1, Math.round(n * k)));
 
-/* GET /v1/context: the live context view for the plugins (the context-counter plugin in
+/* GET /v1/context: the live context view for the plugins (the statusline plugin in
  * ccfg's marketplace preview reads it every step). One slot: what the last real /v1/messages
  * request left in the model's window — recorded the moment the request is understood (its
  * binding, the real capped window, the scale its Claude-scale figures ride on, the router's

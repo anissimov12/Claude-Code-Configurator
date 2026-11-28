@@ -43,6 +43,7 @@ import { autoModeDisabled, cycleMode, modeLabel, readDefaultMode } from "./data/
 import { detectIpZone } from "./data/timezone";
 import {
   installPlugin,
+  migrateRenamed,
   marketplaceSource,
   pluginsRoot,
   probePlugins,
@@ -58,6 +59,8 @@ import { ProviderForm } from "./screens/provider";
 import { PickerScreen } from "./screens/picker";
 import { ChangelogScreen } from "./screens/changelog";
 import { ExtraScreen } from "./screens/extra";
+import { StatuslineScreen } from "./screens/statusline";
+import { hasSubscription } from "./data/subscription";
 import { Settings } from "./screens/settings";
 import { RouterScreen } from "./screens/router";
 import { ToolsScreen } from "./screens/tools";
@@ -74,6 +77,7 @@ type Screen =
   | { name: "form"; provider: Provider }
   | { name: "picker" }
   | { name: "extra" }
+  | { name: "statusline" }
   | { name: "settings" }
   | { name: "tools" }
   | { name: "toolsdeny" }
@@ -91,10 +95,24 @@ export function App({ initial, routerInitial }: { initial: Json; routerInitial?:
    * A newer probe wins over an older one (probeSeq), and one mutation runs at a time (busyRef). */
   const probeSeq = useRef(0);
   const busyRef = useRef(false);
+  const migrated = useRef(false);
   const reprobe = async () => {
     const seq = ++probeSeq.current;
     const next = await probePlugins();
     if (seq === probeSeq.current) setProbe(next);
+    // a plugin this build renamed (context-counter → statusline) is moved over once per run
+    if (next.ok && next.legacy.length && !migrated.current) {
+      migrated.current = true;
+      await exclusive(async () => {
+        const r = await migrateRenamed(next, next.sourcePath ?? marketplaceSource(pluginsRoot()));
+        setStatus(
+          r.ok
+            ? { ok: true, text: `✓ Plugin renamed: ${r.text} - restart Claude Code` }
+            : { ok: false, text: `✗ Plugin rename failed: ${r.text}` },
+        );
+        await reprobe();
+      });
+    }
   };
   useEffect(() => {
     void reprobe();
@@ -501,6 +519,7 @@ export function App({ initial, routerInitial }: { initial: Json; routerInitial?:
         probe={probe}
         onToggle={toggleExtraPlugin}
         onRemove={removeExtraPlugin}
+        onConfigure={() => go({ name: "statusline" })}
         onBack={home}
       />
     ) : (
@@ -510,6 +529,14 @@ export function App({ initial, routerInitial }: { initial: Json; routerInitial?:
           <Text dimColor>Reading Claude Code's plugin registry…</Text>
         </Box>
       </Box>
+    );
+  } else if (screen.name === "statusline") {
+    body = (
+      <StatuslineScreen
+        subscription={hasSubscription(env, router)}
+        onSaved={(text) => setStatus({ ok: text.startsWith("✓"), text })}
+        onBack={() => go({ name: "extra" })}
+      />
     );
   } else if (screen.name === "changelog") {
     body = <ChangelogScreen onBack={home} />;

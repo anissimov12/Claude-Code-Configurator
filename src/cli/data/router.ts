@@ -26,6 +26,17 @@ export function stripLegacyWindowEnv(cfg: Json): Json {
   });
 }
 
+/* Mixed mode (claudePassthrough) keeps the user's own Claude login: settings.json then carries NO key
+ * (no ANTHROPIC_AUTH_TOKEN, no apiKeyHelper - either would switch Claude Code to key auth). The router
+ * is told apart by a header Claude Code adds to every request, through ANTHROPIC_CUSTOM_HEADERS
+ * (newline-separated "Name: Value" lines). Only the x-ccfg-token line is ours: the user's own lines
+ * stay, and turning the router off removes just that one. */
+const CUSTOM_HEADERS = "ANTHROPIC_CUSTOM_HEADERS";
+const otherHeaders = (v: unknown): string[] =>
+  String(v ?? "")
+    .split(/\r?\n/)
+    .filter((l) => l.trim() && !/^\s*x-ccfg-token\s*:/i.test(l));
+
 /* the key may also live in apiKeyHelper ("echo <token>"), not only in env: an older build could
  * leave it there, and "Hide Not logged in notice" puts it there on purpose. Take-over and
  * restore must cover that second path, otherwise hiding the login notice loses the provider key
@@ -46,7 +57,14 @@ export function routerEnvOn(
     }
     for (const k of ROUTER_ENV) delete env[k];
     env.ANTHROPIC_BASE_URL = routerUrl(r);
-    env.ANTHROPIC_AUTH_TOKEN = r.token;
+    const others = otherHeaders(env[CUSTOM_HEADERS]);
+    if (r.claudePassthrough) {
+      env[CUSTOM_HEADERS] = [...others, `x-ccfg-token: ${r.token}`].join("\n");
+    } else {
+      env.ANTHROPIC_AUTH_TOKEN = r.token;
+      if (others.length) env[CUSTOM_HEADERS] = others.join("\n");
+      else delete env[CUSTOM_HEADERS];
+    }
   });
   return { cfg: next, backup: backup ?? {}, backupHelper };
 }
@@ -55,6 +73,9 @@ export function routerEnvOff(cfg: Json, r: RouterConfig): Json {
   const next = withEnv(cfg, (env) => {
     for (const k of ROUTER_ENV) delete env[k];
     Object.assign(env, r.backup ?? {});
+    const others = otherHeaders(env[CUSTOM_HEADERS]); // only the router's own header line goes
+    if (others.length) env[CUSTOM_HEADERS] = others.join("\n");
+    else delete env[CUSTOM_HEADERS];
   });
   // hand the key back to the helper only where the helper was ccfg's own (or absent): a helper
   // the user typed himself is his choice and must survive taking the router off
