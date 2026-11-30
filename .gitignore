@@ -8,3 +8,6 @@ graphify*
 !plugins/.claude-plugin/
 plugins/**/node_modules/
 !plugins/*/.claude-plugin/
+
+# npm.bat - this script for pubslishing package on npm
+npm.bat

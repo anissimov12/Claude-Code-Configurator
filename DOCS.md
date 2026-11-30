@@ -282,6 +282,28 @@ It applies **immediately** (hot reload), no Claude Code restart needed.
 > The `~tok` number and the `sending:` summary on the screen always reflect what the router
 > actually sends right now.
 
+### 5.4a `Reasoning Effort` (NEW) — `/effort` onto the model's own ladder
+
+A provider model rarely has Claude's five effort levels, so you tell the router which ones it has, per
+model (`←/→` pick a ready list — `low, medium, high` / `minimal, low, medium, high` /
+`low, medium, xhigh` / all five — or `Enter` to type your own; each row shows what every Claude level
+will send), **lowest rung first** (`minimal,low,medium,high`; a `none`/`off` entry is not a rung). The
+level Claude Code asks for (`output_config.effort`) lands on it by rank and is sent upstream as
+`reasoning_effort`:
+
+| Claude Code | lands on |
+|---|---|
+| `low` | the lowest rung |
+| `medium` | one above it |
+| `high` | two above |
+| `xhigh` | three above |
+| `max` | the top rung |
+
+A short ladder runs out at its top (`low,high` → low, high, high, high, high). A model with no ladder,
+or a request with no effort in it, gets nothing added. Off by default; applies to the next request.
+The log line of a request shows what happened: `effort=high -> medium`, `effort=high (not sent)` (no
+ladder) or `effort=none in request` (Claude Code sent no effort for that model).
+
 ### 5.5 `Claude Tools Hooker` (BETA)
 
 See [§7](#7-claude-tools-hooker-beta).
@@ -809,18 +831,23 @@ at the end of the hint line under the prompt input:
   (`claude-sonnet-5-5` → `Sonnet 5.5`, `claude-opus-4-1-20250805[1m]` → `Opus 4.1 (1M)`). Claude Code
   exposes no display name to plugins, so the Claude title is derived from the id; an id it cannot
   read is shown as it is.
+- **Effort** — the reasoning effort of the session's last main-thread step, after the model title
+  (`(12.3k/200k) | Sonnet 5.5 · ◐ Medium`): `◈ Max`, `◉ xHigh`, `● High`, `◐ Medium`, `○ Low`. It comes
+  from the `turn.step` event, so it appears with the first step and follows a `/effort` change from the
+  next step on; a model that takes no effort (or a numeric budget) shows nothing.
 - **Hide key hints** — cuts the engine's own key hints off the hint line: `esc to interrupt`,
   `ctrl+c to copy`, `shift+click to native select`, `? for shortcuts`, `← for agents`, and a
   parenthesised `(shift+tab to cycle)` (the permission mode itself stays). Off by default. It works by
-  rewriting the line, so the engine's pills on that line stop being clickable. A hint that does not
+  rewriting the line, so while the line carries a pill (`1 shell`, `2 agents`) it is left untouched and
+  the hints stay visible - a rewrite would make the pill unclickable. A hint that does not
   read as «key + to/for + text» is left alone. Terminal only.
 - **Settings** — ccfg: *Extra → statusline → `s`* (each part on/off, the usage window: 5-hour /
-  7-day / both, hide key hints). Saved to `~/.claude-config/statusline.json` (all on, hints shown, by
+  7-day / both, effort, hide key hints). Saved to `~/.claude-config/statusline.json` (all on, hints shown, by
   default). The plugin polls the files it depends on (`statusline.json`, `router.json`,
   `router.active`, the `/model` labels in `settings.json`) every 500 ms by mtime and redraws on a
   change, so a toggle applies within half a second, **without restarting Claude Code** and without a
   keystroke; a draw itself reads no files. On Desktop each
-  figure is its own footer label (`context …`, `usage …`, the model title). The text is dim like the
+  figure is its own footer label (`context …`, `usage …`, the model title, the effort). The text is dim like the
   rest of the hint line: a plugin's `tail` carries no colour.
 
 The context figure in detail:
@@ -970,8 +997,9 @@ understand why a model behaves differently than expected.
 
 - **Claude Code Desktop — BETA.** The app itself has bugs (especially Cowork). For agent-level
   Code work use Claude Code CLI or the VS Code / JetBrains extension.
-- **Effort / thinking budget is not translated.** The router converts the request to OpenAI
-  format but does not yet pass `effort` (and the reasoning budget) to the provider.
+- **Thinking budget is not translated; effort only through the ladder.** The router passes no
+  `thinking` budget to the provider; `effort` goes upstream only via the per-model ladder of
+  `Router → Reasoning Effort`, and only when Claude Code sends an effort for that model.
   `Max Effort` in Desktop currently only affects its own interface.
 - **The reasoning budget (`MAX_THINKING_TOKENS`)** acts on the Claude Code side, but
   `thinking.budget_tokens` itself is not carried into the OpenAI request.
@@ -1011,7 +1039,7 @@ src/
 
 plugins/                    ccfg's own marketplace (shipped in the npm package, next to bin/)
 ├─ .claude-plugin/marketplace.json
-├─ statusline/              hooks/register.tsx — (context · usage) | model on the hint line (GET /v1/context, statusline.json)
+├─ statusline/              hooks/register.tsx — (context · usage) | model · effort on the hint line (GET /v1/context, statusline.json)
 └─ auto-continue/           hooks/register.tsx — the -IM_END- Stop check + /autocontinue
 ```
 

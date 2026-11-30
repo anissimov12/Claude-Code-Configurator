@@ -1,5 +1,3 @@
-# Copyright (C) 2026 myryafka - github.com/anissimov12 (please preserve the attribution)
-#
 # ccfg installer (Windows, PowerShell 5.1+): downloads the compiled binary + plugins from the latest GitHub release.
 #
 #   irm https://raw.githubusercontent.com/anissimov12/Claude-Code-Configurator/master/scripts/install.ps1 | iex
@@ -9,6 +7,7 @@
 #   $env:CCFG_HOME = "C:\tools\ccfg"   where it goes (bin\ccfg.exe, plugins\); the binary finds ..\plugins by itself
 #   $env:CCFG_BASELINE = "1"           force the build for CPUs without AVX2
 #   $env:CCFG_NO_MODIFY_PATH = "1"     do not touch the user PATH
+#   $env:CCFG_KEEP_NPM = "1"           leave an npm install of ccfg alone (by default it is removed)
 #   $env:CCFG_BASE_URL = "..."         download from here instead of the GitHub release (mirror, tests)
 
 & {
@@ -56,6 +55,35 @@
       $want = ($line -split '\s+')[0].ToLower()
       $got = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $tmp $f)).Hash.ToLower()
       if ($got -ne $want) { throw "ccfg install: checksum mismatch for $f - download is corrupt, nothing installed" }
+    }
+
+    # ---- replace an npm install (@myryafka/claude-config) ----
+    # Its shims (ccfg, ccfg.cmd, ccfg.ps1 in the npm folder) would sit on PATH next to ours and could win.
+    if (-not $env:CCFG_KEEP_NPM) {
+      $npmCmd = Get-Command npm -ErrorAction SilentlyContinue
+      $prefix = $null
+      if ($npmCmd) { try { $prefix = & npm prefix -g 2>$null | Select-Object -First 1 } catch {} }
+      if (-not $prefix -and $env:APPDATA) { $prefix = Join-Path $env:APPDATA 'npm' }
+      $pkgDir = if ($prefix) { Join-Path $prefix 'node_modules\@myryafka\claude-config' } else { $null }
+      if ($pkgDir -and (Test-Path -LiteralPath $pkgDir)) {
+        Write-Host "ccfg: found the npm install ($pkgDir) - replacing it"
+        # a router started from the npm copy holds its files: stop it first
+        Get-Process -ErrorAction SilentlyContinue |
+          Where-Object { $_.Path -and $_.Path.StartsWith($pkgDir, [StringComparison]::OrdinalIgnoreCase) } |
+          Stop-Process -Force -ErrorAction SilentlyContinue
+        Start-Sleep -Milliseconds 300
+        if ($npmCmd) { try { & npm uninstall -g '@myryafka/claude-config' 2>&1 | Out-Null } catch {} }
+        # what npm left (or all of it, without npm on PATH)
+        foreach ($n in @('ccfg', 'ccfg.cmd', 'ccfg.ps1')) {
+          Remove-Item -LiteralPath (Join-Path $prefix $n) -Force -ErrorAction SilentlyContinue
+        }
+        Remove-Item -LiteralPath $pkgDir -Recurse -Force -ErrorAction SilentlyContinue
+        if (Test-Path -LiteralPath $pkgDir) {
+          Write-Warning "ccfg: could not remove $pkgDir (a ccfg process still runs from it?) - delete it by hand or run: npm uninstall -g @myryafka/claude-config"
+        } else {
+          Write-Host 'ccfg: npm copy removed. If Router -> Autostart was on, switch it off and on once in ccfg (it re-registers the new binary).'
+        }
+      }
     }
 
     # ---- install ----

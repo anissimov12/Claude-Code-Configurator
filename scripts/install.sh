@@ -1,6 +1,4 @@
 #!/bin/sh
-# Copyright (C) 2026 myryafka - github.com/anissimov12 (please preserve the attribution)
-#
 # ccfg installer (Linux, macOS): downloads the compiled binary + plugins from the latest GitHub release.
 #
 #   curl -fsSL https://raw.githubusercontent.com/anissimov12/Claude-Code-Configurator/master/scripts/install.sh | sh

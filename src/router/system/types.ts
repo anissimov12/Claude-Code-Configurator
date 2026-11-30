@@ -41,6 +41,9 @@ export interface RouterProvider {
   probed?: Record<string, string>;
   /** manual sampling per model name (Model Settings in the /model editor) */
   sampling?: Record<string, ModelSampling>;
+  /** reasoning ladder per model name, lowest first ("minimal,low,medium,high"): the targets of the
+   *  Reasoning Effort Router (Router -> Reasoning Effort). No row = nothing is sent for that model. */
+  efforts?: Record<string, string>;
 }
 
 /** one fake model ID of the Claude Desktop mode: it stands for a real model of a provider */
@@ -112,6 +115,9 @@ export interface RouterConfig {
   desktop: DesktopConfig;
   /** System Prompt hook: replace Claude Code's system prompt with ours */
   systemPrompt: SystemPromptConfig;
+  /** Reasoning Effort Router: Claude Code's /effort level is mapped onto each model's own ladder
+   *  (RouterProvider.efforts) and sent upstream as reasoning_effort. Off = no effort is sent. */
+  effortRouting: boolean;
   /** the last system prompt Claude Code actually sent (the editor starts from it) */
   lastSeenSystemPrompt?: string;
   providers: RouterProvider[];

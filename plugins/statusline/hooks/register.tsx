@@ -16,16 +16,18 @@ const usageAtom = atom({ plugin: 'statusline', key: 'usage' } as const, null)
 const limitsAtom = atom({ plugin: 'statusline', key: 'limits' } as const, [] as Limit[])
 // the current model's title (the router's model name, or a Claude id made readable)
 const modelAtom = atom({ plugin: 'statusline', key: 'model' } as const, null as string | null)
-// One value for the line: the drawing hooks read it (which subscribes them to all three atoms) and
+// One value for the line: the drawing hooks read it (which subscribes them to all four atoms) and
 // compose the text under the person's statusline.json choices.
-const viewValue = derive([usageAtom, limitsAtom, modelAtom], (usage, limits, model) => ({ usage, limits, model }))
+// the reasoning effort of the last main-thread step (a level string), null for a model that takes none
+const effortAtom = atom({ plugin: 'statusline', key: 'effort' } as const, null as string | null)
+const viewValue = derive([usageAtom, limitsAtom, modelAtom, effortAtom], (usage, limits, model, effort) => ({ usage, limits, model, effort }))
 
 // ~/.claude-config/statusline.json - written by ccfg's Extra → statusline screen, read here by
 // mtime on every draw, so a change lands without restarting Claude Code. STATUSLINE_FILE (env)
 // points it elsewhere for tests. A missing file / key means the default: everything on.
 type WindowPick = 'five_hour' | 'seven_day' | 'both'
-type Line = { context: boolean; usage: boolean; usageWindow: WindowPick; model: boolean; hideHints: boolean }
-const DEFAULT_LINE: Line = { context: true, usage: true, usageWindow: 'five_hour', model: true, hideHints: false }
+type Line = { context: boolean; usage: boolean; usageWindow: WindowPick; model: boolean; effort: boolean; hideHints: boolean }
+const DEFAULT_LINE: Line = { context: true, usage: true, usageWindow: 'five_hour', model: true, effort: true, hideHints: false }
 let line: Line = DEFAULT_LINE
 let lineSeen = -1
 
@@ -74,6 +76,7 @@ const readLine = async ($: EngineInterface): Promise<Line> => {
       usage: j.usage !== false,
       usageWindow: j.usageWindow === 'seven_day' || j.usageWindow === 'both' ? j.usageWindow : 'five_hour',
       model: j.model !== false,
+      effort: j.effort !== false,
       hideHints: j.hideHints === true,
     }
   } catch {
@@ -110,6 +113,8 @@ const usageText = (limits: Limit[], l: Line): string | null => {
 const KEY = String.raw`(?:(?:shift|ctrl|alt|cmd|opt|meta)\+\S+|\S+\+click|esc|tab|enter|return|space|\?|[←→↑↓])`
 const PAREN_HINT = new RegExp(String.raw`\s*\(\s*${KEY}\s[^()]*\)`, 'gi')
 const SEG_HINT = new RegExp(String.raw`^${KEY}\s.*\b(?:to|for)\b`, 'i')
+// The engine's clickable footer pills: `1 shell`, `2 shells`, `3 agents`, `1 task` ...
+const PILL = /\b\d+\s+(?:local\s+)?(?:shells?|agents?|tasks?|bash|monitors?|teammates?|workflows?)\b/i
 const stripHints = (hint: string): string =>
   hint
     .replace(PAREN_HINT, '')
@@ -118,9 +123,20 @@ const stripHints = (hint: string): string =>
     .filter((x) => x && !SEG_HINT.test(x))
     .join(' · ')
 
-type View = { usage: Usage | null; limits: Limit[]; model: string | null }
-// Terminal: `(12.3k/200k · 5h 23%) | Sonnet 5.5` - context and usage share the brackets (· divider),
-// the model title sits after them (| divider). Off parts drop out, an empty line is null.
+// The effort level as drawn: a symbol, then the name (`◐ Medium`). A level outside the five is not drawn.
+const EFFORT: { [level: string]: string } = {
+  max: '◈ Max',
+  xhigh: '◉ xHigh',
+  high: '● High',
+  medium: '◐ Medium',
+  low: '○ Low',
+}
+const effortText = (v: View, l: Line): string | null => (l.effort && v.effort ? EFFORT[v.effort] ?? null : null)
+
+type View = { usage: Usage | null; limits: Limit[]; model: string | null; effort: string | null }
+// Terminal: `(12.3k/200k · 5h 23%) | Sonnet 5.5 · ◐ Medium` - context and usage share the brackets (· divider),
+// the model title sits after them (| divider), the effort follows the title (· divider). Off parts drop out,
+// an empty line is null.
 const tailOf = (v: View, l: Line, routerOn: boolean): string | null => {
   const inner: string[] = []
   if (l.context && v.usage) inner.push(`${fmt(v.usage.used)}/${fmt(v.usage.window)}`)
@@ -129,7 +145,8 @@ const tailOf = (v: View, l: Line, routerOn: boolean): string | null => {
   if (u) inner.push(u)
   const parts: string[] = []
   if (inner.length) parts.push(`(${inner.join(' · ')})`)
-  if (l.model && v.model) parts.push(v.model)
+  const tail = [l.model && v.model ? v.model : null, effortText(v, l)].filter((x): x is string => !!x)
+  if (tail.length) parts.push(tail.join(' · '))
   return parts.length ? parts.join(' | ') : null
 }
 // Desktop: the footer's mode labels join bare words with ` & `, so each figure is its own label.
@@ -139,6 +156,8 @@ const labelsOf = (v: View, l: Line, routerOn: boolean): string[] => {
   const u = l.usage && !routerOn ? usageText(v.limits, l) : null
   if (u) out.push(`usage ${u}`)
   if (l.model && v.model) out.push(v.model)
+  const ef = effortText(v, l)
+  if (ef) out.push(ef)
   return out
 }
 
@@ -550,6 +569,15 @@ const setModel = async ($: EngineInterface, c: RouterCfg | null, model: string) 
   await update($, modelAtom, () => title)
 }
 
+// Only a level string is drawn: a number (a raw budget) or no effort at all (a model that takes none) clears it.
+let effortKey: string | null = null
+const setEffort = async ($: EngineInterface, effort: string | number | undefined) => {
+  const next = typeof effort === 'string' && effort in EFFORT ? effort : null
+  if (next === effortKey) return
+  effortKey = next
+  await update($, effortAtom, () => next)
+}
+
 const writeNow = ($: EngineInterface, snap: boolean) => {
   const used = base + Math.round(accOut * curRout + accIn * curRin)
   if (!snap && displayOf(used) === displayOf(shown)) {
@@ -782,6 +810,7 @@ export const register: Register = (on) => {
     // nothing changes — the old behavior.
     lastModel = e.model
     await setModel($, c, e.model).catch(() => {})
+    await setEffort($, e.effort).catch(() => {})
     const pass = passing(c, e.model)
     curK = pass ? 1 : kOf(c, e.model)
     const rw = realWin(c, e.model)
@@ -942,9 +971,13 @@ export const register: Register = (on) => {
     const tail = tailOf(view, l, isRouted(rc, model))
     const props = e.props as { hint: string; isDraft: boolean; isWorking: boolean }
 
-    // Hints hidden: the line is rewritten (a rewritten `hint` replaces the engine's line, its pills with it,
-    // and `tail` too - so our figures ride the rewritten text).
-    if (l.hideHints) {
+    // A rewritten `hint` replaces the engine's line, its pills (`1 shell`, `2 agents`) with it: they
+    // stop being clickable / highlightable. While the line carries a pill it is left untouched
+    // (hints stay visible, our figures ride `tail`).
+    const hasPill = PILL.test(props.hint)
+
+    // Hints hidden: the line is rewritten (and `tail` too - so our figures ride the rewritten text).
+    if (l.hideHints && !hasPill) {
       const hint = [stripHints(props.hint), tail].filter(Boolean).join(' ')
       if (hint === props.hint) return next(e)
       return next({ ...e, props: { ...e.props, hint } })
@@ -959,7 +992,7 @@ export const register: Register = (on) => {
     // slot, which displaces our line from it. In exactly that
     // state ride it on the line instead: a rewritten `hint` draws with the
     // line, and nothing else touches it.
-    if (props.isDraft && props.isWorking) {
+    if (props.isDraft && props.isWorking && !hasPill) {
       return next({
         ...e,
         props: {

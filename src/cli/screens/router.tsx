@@ -38,6 +38,7 @@ import { Form, type FieldDef } from "../ui/form";
 import { EDIT_HINT, Hint, Menu, NAV_HINT, type MenuItem } from "../ui/menu";
 import { chromeFor, useChrome, useTerminal } from "../ui/terminal";
 import { DesktopScreen } from "./desktop";
+import { EffortScreen } from "./effort";
 import { SystemPromptScreen } from "./sp";
 import { ToolsScreen } from "./tools";
 
@@ -71,6 +72,7 @@ type RSub =
   | { n: "sp" }
   | { n: "tools" }
   | { n: "desktop" }
+  | { n: "effort" }
   | { n: "search" }
   | { n: "sprovs" }
   | { n: "spresets" }
@@ -419,6 +421,7 @@ export function RouterScreen({
         models,
         contexts: ex?.contexts ?? {},
         sampling: ex?.sampling,
+        efforts: ex?.efforts,
       };
       const providers = ex
         ? router.providers.map((x) => (x.id === ex.id ? p : x))
@@ -488,6 +491,9 @@ export function RouterScreen({
         onBack={() => setSub({ n: "home" })}
       />
     );
+  }
+  if (sub.n === "effort") {
+    return <EffortScreen router={router} cfg={cfg} setRouter={setRouter} notify={notify} onBack={() => setSub({ n: "home" })} />;
   }
   if (sub.n === "desktop") {
     return (
@@ -651,6 +657,16 @@ export function RouterScreen({
         badge: "(NEW)",
         value: <Text dimColor>{spSummary(router)}</Text>,
         onSelect: () => setSub({ n: "sp" }),
+      },
+      {
+        label: "Reasoning Effort",
+        badge: "(NEW)",
+        value: router.effortRouting ? (
+          <Text>Enable · {router.providers.reduce((n, p) => n + Object.keys(p.efforts ?? {}).length, 0)} models</Text>
+        ) : (
+          <Text dimColor>Disable</Text>
+        ),
+        onSelect: () => setSub({ n: "effort" }),
       },
       {
         label: "Claude Tools Hooker",

@@ -15,6 +15,7 @@ import { ANTHROPIC_ACTIVE, getLastProvider, isPassthrough, modelNames, resolveMo
 import { forwardToAnthropic } from "./passthrough";
 import { capWindow, contextFor, contextView, factorFor, knownContext, manualContext, nativeFor, noteArrival, noteCompletion, scaleFor, scaleTok, type ServedRec } from "../network/context";
 import { desktopError, desktopTarget } from "../network/desktop";
+import { routeEffort } from "../convert/effort";
 import { buildUpstream, systemText } from "../convert/request";
 import { convertResponse } from "../convert/response";
 import { streamResponse, synthesizeStream } from "../convert/stream";
@@ -150,7 +151,10 @@ export async function handleMessages(req: Request, cfg: RouterConfig, search = "
     );
   }
 
-  const tag = `${incoming || "(none)"} -> ${provider.id},${model}${window ? ` [ctx ${window} ${ctxSrc}]` : ""}${spTag}`;
+  // Reasoning Effort Router: the /effort Claude Code asked for, landed on this model's own ladder
+  const eff = cfg.effortRouting ? routeEffort(body, provider.efforts?.[model]) : null;
+  const effTag = eff ? ` | effort=${eff.asked ?? "none in request"}${eff.sent ? ` -> ${eff.sent}` : " (not sent)"}` : "";
+  const tag = `${incoming || "(none)"} -> ${provider.id},${model}${window ? ` [ctx ${window} ${ctxSrc}]` : ""}${spTag}${effTag}`;
   if (cfg.logSystemPrompts) logSystemPrompt(sent.body, "MESSAGES", tag); // always the full, unfiltered request
   recordTools(parseTools(sent.body.tools));
   const toolFilter = applyToolFilter(sent.body, cfg.disabledTools, cfg.ignoreMcp);
@@ -179,7 +183,7 @@ export async function handleMessages(req: Request, cfg: RouterConfig, search = "
     up = await fetch(upstreamEndpoint(provider), {
       method: "POST",
       headers,
-      body: JSON.stringify(buildUpstream(body, provider, model)),
+      body: JSON.stringify(buildUpstream(body, provider, model, eff?.sent ?? null)),
       signal: ac.signal,
     });
   } catch (e) {

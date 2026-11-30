@@ -17,6 +17,7 @@ import type {
 import { parseWebSearch } from "../websearch";
 import { isServerSearchTool } from "../tools/parse";
 import { makeDesktopId } from "../network/desktop";
+import { parseLadder } from "../convert/effort";
 
 export const routerUrl = (c: Pick<RouterConfig, "port">) => `http://127.0.0.1:${c.port}`;
 
@@ -60,6 +61,17 @@ export function parseSampling(x: unknown): Record<string, ModelSampling> | undef
       if (Number.isFinite(n)) s[key] = String(n);
     }
     if (Object.keys(s).length) out[name] = s;
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
+/** per-model reasoning ladders: free text, lowest rung first; an empty one is dropped */
+export function parseEfforts(x: unknown): Record<string, string> | undefined {
+  if (!x || typeof x !== "object") return undefined;
+  const out: Record<string, string> = {};
+  for (const [name, v] of Object.entries(x as AnyObj)) {
+    const ladder = parseLadder(typeof v === "string" ? v : "").join(",");
+    if (name && ladder) out[name] = ladder;
   }
   return Object.keys(out).length ? out : undefined;
 }
@@ -168,6 +180,7 @@ export function loadRouter(): RouterConfig {
         return Object.keys(x).length ? x : undefined;
       })(),
       sampling: parseSampling(p.sampling),
+      efforts: parseEfforts(p.efforts),
     }));
   const port = Number(raw.port);
   return {
@@ -193,6 +206,7 @@ export function loadRouter(): RouterConfig {
     webSearch: parseWebSearch(raw.webSearch),
     desktop: parseDesktop(raw.desktop),
     systemPrompt: parseSystemPrompt(raw.systemPrompt),
+    effortRouting: raw.effortRouting === true,
     lastSeenSystemPrompt:
       typeof raw.lastSeenSystemPrompt === "string" && raw.lastSeenSystemPrompt
         ? raw.lastSeenSystemPrompt

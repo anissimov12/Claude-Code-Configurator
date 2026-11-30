@@ -4,7 +4,7 @@
 
 /* src/cli/screens/statusline.tsx (statusline plugin: which figures the line under the prompt shows)
 
- * Context counter, model title and - only for an Anthropic subscription - the usage percent with
+ * Context counter, model title, effort and - only for an Anthropic subscription - the usage percent with
  * its window. Saved to ~/.claude-config/statusline.json on every change; the plugin re-reads it
  * on the next draw, so there is nothing to restart. */
 
@@ -49,7 +49,7 @@ export function StatuslineScreen({
       onSaved(`✗ Could not save statusline.json: ${(e as Error).message}`);
     }
   };
-  const flag = (key: "context" | "usage" | "model" | "hideHints", label: string): MenuItem => {
+  const flag = (key: "context" | "usage" | "model" | "effort" | "hideHints", label: string): MenuItem => {
     const toggle = () => change({ ...cfg, [key]: !cfg[key] }, `${label}: ${cfg[key] ? "off" : "on"}`);
     return { label, flag: cfg[key], onSelect: toggle, onLeft: toggle, onRight: toggle };
   };
@@ -63,6 +63,7 @@ export function StatuslineScreen({
     flag("context", "Context counter (used/total)"),
     ...(subscription ? [flag("usage", "Usage (subscription)")] : []),
     flag("model", "Model title"),
+    flag("effort", "Effort (after the model)"),
     flag("hideHints", "Hide key hints"),
     ...(subscription
       ? [

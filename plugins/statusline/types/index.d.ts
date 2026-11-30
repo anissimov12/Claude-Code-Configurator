@@ -4,6 +4,6 @@ export type Limit = { kind: string; percentUsed: number; resetsAt?: string }
 
 declare module 'claude-code' {
   interface PluginState {
-    statusline: { usage: Usage | null; limits: Limit[]; model: string | null }
+    statusline: { usage: Usage | null; limits: Limit[]; model: string | null; effort: string | null }
   }
 }

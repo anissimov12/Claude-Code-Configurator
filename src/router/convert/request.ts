@@ -113,7 +113,8 @@ export function cleanSchema(s: any): any {
 
 export const isOpenAI = (p: RouterProvider) => /^https?:\/\/api\.openai\.com/i.test(p.baseUrl.trim());
 
-export function buildUpstream(body: AnyObj, p: RouterProvider, model: string): AnyObj {
+/** `effort`: the rung the Reasoning Effort Router picked for this request (null = send none) */
+export function buildUpstream(body: AnyObj, p: RouterProvider, model: string, effort: string | null = null): AnyObj {
   const req: AnyObj = {
     model,
     messages: convertMessages(systemText(body.system), body.messages ?? []),
@@ -161,6 +162,8 @@ export function buildUpstream(body: AnyObj, p: RouterProvider, model: string): A
     else if (tc) req.tool_choice = "auto";
     if (tc?.disable_parallel_tool_use) req.parallel_tool_calls = false;
   }
+
+  if (effort) req.reasoning_effort = effort;
 
   if (req.stream) req.stream_options = { include_usage: true };
   return req;
