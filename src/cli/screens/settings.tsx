@@ -36,7 +36,9 @@ export function Settings({
   onTimezone,
   diffSyntax,
   onDiffSyntax,
+  onUi,
   onBack,
+  setup,
 }: {
   env: Env;
   apply: (changes: Record<string, string | null>, msg: string) => void;
@@ -53,14 +55,17 @@ export function Settings({
   onTimezone: () => void;
   diffSyntax: boolean;
   onDiffSyntax: () => void;
+  onUi: (key: keyof RouterConfig["ui"]) => void;
   onBack: () => void;
+  /** Welcome setup: Privacy carries (RECOMMENDED), the last row finishes the setup, Esc asks to leave */
+  setup?: { onFinish: () => void; onEscape: () => void };
 }) {
   const [editing, setEditing] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
   const { rows, columns } = useTerminal();
   const hint = editing
     ? "Digits only · empty = default · " + EDIT_HINT
-    : "↑↓ select · ←/→/Enter toggle · Enter on a number - edit · Esc back";
+    : `↑↓ select · ←/→/Enter toggle · Enter on a number - edit · Esc ${setup ? "leave the setup" : "back"}`;
   const { reserved, showHint } = chromeFor({
     rows,
     columns,
@@ -96,6 +101,7 @@ export function Settings({
     { label: "Privacy", section: true, onSelect: () => {} },
     {
       label: "Privacy: disable everything",
+      badge: setup ? "(RECOMMENDED)" : undefined,
       flag: allPrivate,
       onSelect: () =>
         apply(
@@ -146,6 +152,23 @@ export function Settings({
       onLeft: onSuffix1m,
       onRight: onSuffix1m,
     },
+    { label: "TUI", section: true, onSelect: () => {} },
+    ...(
+      [
+        ["disableBadges", "Disable badges (NEW, BETA, etc)"],
+        ["disableNotes", "Disable notes"],
+        ["hideDesktop", "Hide Claude Desktop Router"],
+        ["ignoreUpdate", "Ignore update"],
+      ] as const
+    ).map(
+      ([key, label]): MenuItem => ({
+        label,
+        flag: router.ui[key],
+        onSelect: () => onUi(key),
+        onLeft: () => onUi(key),
+        onRight: () => onUi(key),
+      }),
+    ),
     { label: "Permissions", section: true, onSelect: () => {} },
     {
       label: "Disable auto mode",
@@ -212,6 +235,7 @@ export function Settings({
         },
       }),
     ),
+    ...(setup ? [{ label: "✔ Finish setup", onSelect: setup.onFinish }] : []),
     { label: "← Back", onSelect: onBack },
   ];
 
@@ -224,6 +248,7 @@ export function Settings({
         <Menu
           items={items}
           onBack={onBack}
+          onEscape={setup?.onEscape}
           isActive={editing === null}
           cursorKey="settings"
           reserved={reserved}

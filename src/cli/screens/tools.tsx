@@ -17,9 +17,9 @@ import {
   type RouterConfig,
   type ToolCatalog,
 } from "../../router";
-import { Shine } from "../ui/badge";
 import { Hint, Menu, type MenuItem } from "../ui/menu";
 import { chromeFor, useChrome, useTerminal } from "../ui/terminal";
+import { keepIfSame } from "../ui/util";
 
 const kTok = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));
 
@@ -59,7 +59,7 @@ export function ToolsScreen({
 
   // tools Claude Code announces appear here as soon as the router has seen a request
   useEffect(() => {
-    const t = setInterval(() => setCat(loadToolsCatalog()), 2000);
+    const t = setInterval(() => setCat((prev) => keepIfSame(prev, loadToolsCatalog())), 2000);
     return () => clearInterval(t);
   }, []);
 
@@ -173,7 +173,7 @@ export function ToolsScreen({
   return (
     <Box flexDirection="column">
       <Text bold wrap="truncate-end">
-        Claude Tools Hooker <Shine text="(BETA)" />
+        Claude Tools Hooker
       </Text>
       <Text dimColor wrap="truncate-end">
         Sent to model: {enabled.length}/{entries.length} tools · ~{kTok(sum(enabled))} of ~{kTok(sum(entries))} tok/request

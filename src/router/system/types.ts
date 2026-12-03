@@ -81,6 +81,15 @@ export interface SystemPromptConfig {
   custom: string;
 }
 
+export interface UiConfig {
+  disableBadges: boolean;
+  disableNotes: boolean;
+  hideDesktop: boolean;
+  ignoreUpdate: boolean;
+  /** the main menu's last row: false = "Credits" (default), true = "Show current config"; ←/→ on the row flip it */
+  configRow: boolean;
+}
+
 export interface RouterConfig {
   enabled: boolean;
   port: number;
@@ -118,8 +127,13 @@ export interface RouterConfig {
   /** Reasoning Effort Router: Claude Code's /effort level is mapped onto each model's own ladder
    *  (RouterProvider.efforts) and sent upstream as reasoning_effort. Off = no effort is sent. */
   effortRouting: boolean;
+  /** Settings -> TUI: interface switches (ccfg only; the router itself ignores them) */
+  ui: UiConfig;
   /** the last system prompt Claude Code actually sent (the editor starts from it) */
   lastSeenSystemPrompt?: string;
+  /** the Welcome setup is under way (written by its saves, cleared when it ends): a Ctrl+C in the
+   *  middle brings the setup back on the next start, with everything set so far kept */
+  setupPending?: boolean;
   providers: RouterProvider[];
   /** settings.json env values that were replaced while the router is on */
   backup?: Record<string, string>;

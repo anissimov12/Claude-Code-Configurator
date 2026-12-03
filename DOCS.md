@@ -5,7 +5,7 @@ non-obvious toggles mean, which files get created, what needs a Claude Code rest
 connect Claude Code Desktop to the local router.
 
 - Doc version: matches `ccfg` **0.5.0**
-- Tested Claude Code versions: **v2.1.242 – v2.1.318** (see `claude.req.version`)
+- Tested Claude Code versions: **v2.1.242 – v2.1.335+** (tested on v2.1.335) (see `claude.req.version`)
 - License: PolyForm Noncommercial 1.0.0 — noncommercial use only
 
 ---
@@ -108,7 +108,8 @@ project root when they are there — see §5.4.
 | `⚙ Settings (for claude)` | Permissions, privacy, context limits, env flags |
 | `✚ Extra (plugins)` | ccfg's plugin marketplace: install, on/off, delete — see [§13](#13--extra-plugins) |
 | `≡ Changelog` | Version history (full-screen scroll) |
-| `Show current config` | Read-only view of `env` and `modelPicker` from `settings.json` |
+| `♥ Credits` | The last row: full-screen credits with the author and the donation addresses (any key closes). `←`/`→` switch the row to `Show current config` and back; the choice is remembered in `router.json` (`ui.configRow`); a fresh install shows Credits |
+| `Show current config` | Read-only view of `env` and `modelPicker` from `settings.json` (the same last row, after `←`/`→`) |
 
 ### TUI navigation (same on every screen)
 
@@ -1009,7 +1010,7 @@ understand why a model behaves differently than expected.
   GPT/DeepSeek/GLM behaviour can differ (tool format, answer length). Replacing the system
   prompt (§5.4) amplifies this: the replaced prompt must fit the provider you route to.
 - **Autostart is Windows-only** for now. On Linux/macOS the item is inactive (planned).
-- **Claude Code version.** Tested on v2.1.242 – v2.1.318. Newer versions may change the
+- **Claude Code version.** Tested on v2.1.242 – v2.1.335+ (tested on v2.1.335). Newer versions may change the
   `modelPicker` format or the tool list.
 
 ---

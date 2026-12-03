@@ -21,6 +21,7 @@ import {
   toLines,
 } from "../data/sp";
 import { Hint, Menu, type MenuItem } from "../ui/menu";
+import { keepIfSame } from "../ui/util";
 import { chromeFor, clampIndex, textRows, useChrome, useTerminal } from "../ui/terminal";
 
 const SP_NOTE =
@@ -50,7 +51,7 @@ export function SystemPromptScreen({
   const [live, setLive] = useState<RouterConfig>(() => loadRouter());
   useEffect(() => {
     setLive(loadRouter());
-    const t = setInterval(() => setLive(loadRouter()), 2000);
+    const t = setInterval(() => setLive((prev) => keepIfSame(prev, loadRouter())), 2000);
     return () => clearInterval(t);
   }, []);
   const save = (next: RouterConfig): boolean => {

@@ -65,6 +65,7 @@ const PRESETS: Preset[] = [
 
 type RSub =
   | { n: "home" }
+  | { n: "features" }
   | { n: "providers" }
   | { n: "presets" }
   | { n: "form"; id: string | null; preset?: Preset }
@@ -123,6 +124,10 @@ export function RouterScreen({
   commit,
   notify,
   onBack,
+  entry,
+  onNext,
+  onEscape,
+  passthrough,
 }: {
   router: RouterConfig;
   setRouter: (next: RouterConfig) => boolean;
@@ -130,8 +135,23 @@ export function RouterScreen({
   commit: (next: Json, msg: string) => boolean;
   notify: (ok: boolean, text: string) => void;
   onBack: () => void;
+  /** Welcome setup: the screen opens on this list instead of the Router home, and every
+   *  sub-screen returns to it; leaving it calls onBack (the previous setup step) */
+  entry?: "providers" | "features";
+  /** Welcome setup: a "→ Next" row on the entry list */
+  onNext?: () => void;
+  /** Welcome setup: Esc on the entry list (← stays onBack) */
+  onEscape?: () => void;
+  /** Welcome setup: the mode picked at its start - true = Claude + Router (mixed), false = Router only;
+   *  the provider step's Next turns the router on in that mode */
+  passthrough?: boolean;
 }) {
-  const [sub, setSub] = useState<RSub>({ n: "home" });
+  const root = entry ?? "home";
+  const rootSub = { n: root } as RSub;
+  // the first provider of the setup: straight to the templates, the empty list says nothing
+  const [sub, setSub] = useState<RSub>(() =>
+    entry === "providers" && !router.providers.length ? { n: "presets" } : rootSub,
+  );
   const [alive, setAlive] = useState<boolean | null>(null);
   const [activeId, setActiveId] = useState(() => readActiveId());
   const [busy, setBusy] = useState(false);
@@ -180,12 +200,13 @@ export function RouterScreen({
     setSub({ n: "tools" });
   };
 
-  const turnOn = () =>
+  /** `extra`: router.json fields to switch together with the router (the setup's mixed mode) */
+  const turnOn = (extra: Partial<RouterConfig> = {}) =>
     run(async () => {
       if (!router.providers.length) return notify(false, "Add a provider first");
       if (!router.providers.some((p) => p.id === router.active)) return notify(false, "Add a provider first");
       notify(true, "Starting router…");
-      const on: RouterConfig = { ...router, enabled: true };
+      const on: RouterConfig = { ...router, ...extra, enabled: true };
       const env = routerEnvOn(cfg, on);
       on.backup = env.backup;
       // env.backupHelper is the settings.json helper token, or the one captured earlier - never empty-overwrite
@@ -221,6 +242,13 @@ export function RouterScreen({
     });
 
   const toggle = () => (router.enabled ? turnOff() : turnOn());
+
+  // macOS keeps the login in the Keychain, which claudeLogin() cannot read: do not block there
+  const noLogin = () => {
+    if (process.platform === "darwin" || claudeLogin()) return false;
+    notify(false, "No Claude subscription login found - run `claude`, sign in with Pro/Max, then try again");
+    return true;
+  };
 
   const applyPort = (text: string) =>
     run(async () => {
@@ -264,9 +292,7 @@ export function RouterScreen({
   const togglePassthrough = () =>
     run(async () => {
       const on = !router.claudePassthrough;
-      // macOS keeps the login in the Keychain, which claudeLogin() cannot read: do not block there
-      if (on && process.platform !== "darwin" && !claudeLogin())
-        return notify(false, "No Claude subscription login found - run `claude`, sign in with Pro/Max, then try again");
+      if (on && noLogin()) return;
       const next: RouterConfig = { ...router, claudePassthrough: on };
       if (!router.enabled) {
         if (setRouter(next)) notify(true, `Claude via subscription: ${on ? "on" : "off"} - applies when the router is on`);
@@ -477,10 +503,10 @@ export function RouterScreen({
     );
   }
 
-  if (sub.n === "log") return <LogScreen onBack={() => setSub({ n: "home" })} />;
+  if (sub.n === "log") return <LogScreen onBack={() => setSub(rootSub)} />;
   if (sub.n === "sp") {
     // the screen re-reads router.json itself: the router process writes the recorded prompt there
-    return <SystemPromptScreen setRouter={setRouter} notify={notify} onBack={() => setSub({ n: "home" })} />;
+    return <SystemPromptScreen setRouter={setRouter} notify={notify} onBack={() => setSub(rootSub)} />;
   }
   if (sub.n === "tools") {
     return (
@@ -488,12 +514,12 @@ export function RouterScreen({
         router={router}
         setRouter={setRouter}
         notify={notify}
-        onBack={() => setSub({ n: "home" })}
+        onBack={() => setSub(rootSub)}
       />
     );
   }
   if (sub.n === "effort") {
-    return <EffortScreen router={router} cfg={cfg} setRouter={setRouter} notify={notify} onBack={() => setSub({ n: "home" })} />;
+    return <EffortScreen router={router} cfg={cfg} setRouter={setRouter} notify={notify} onBack={() => setSub(rootSub)} />;
   }
   if (sub.n === "desktop") {
     return (
@@ -504,17 +530,20 @@ export function RouterScreen({
         editPort={editPort}
         setEditPort={setEditPort}
         applyPort={applyPort}
-        onBack={() => setSub({ n: "home" })}
+        onBack={() => setSub(rootSub)}
       />
     );
   }
 
   /* menus */
   const active = activeOf(router, activeId);
-  const back = () =>
-    setSub({
-      n: sub.n === "presets" ? "providers" : sub.n === "spresets" ? "sprovs" : sub.n === "sprovs" ? "search" : "home",
-    });
+  // one level up; the root list (Router home, or the setup's entry list) leaves the screen
+  const back = () => {
+    if (sub.n === root) return onBack();
+    setSub(
+      sub.n === "presets" ? { n: "providers" } : sub.n === "spresets" ? { n: "sprovs" } : sub.n === "sprovs" ? { n: "search" } : rootSub,
+    );
+  };
 
   const ws = router.webSearch;
   const wsProvider = pickSearchProvider(ws);
@@ -538,6 +567,64 @@ export function RouterScreen({
       const hits = await runSearch(wsProvider, "claude code", { count: 3 });
       notify(hits.length > 0, hits.length ? `${wsProvider.name}: ${hits.length} results OK` : `${wsProvider.name}: no results`);
     });
+
+  /* rows shared by the Router home and the Welcome setup's feature list (which shows no badges) */
+  const passthroughRow = (badge: boolean): MenuItem => ({
+    label: "Claude via subscription",
+    flag: router.claudePassthrough,
+    value: <Text dimColor>{router.claudePassthrough ? "Claude models use your login" : "all models go to providers"}</Text>,
+    onSelect: togglePassthrough,
+    onLeft: togglePassthrough,
+    onRight: togglePassthrough,
+  });
+  const spRow = (badge: boolean): MenuItem => ({
+    label: "System Prompt Replacer",
+    badge: badge ? "(NEW)" : undefined,
+    value: <Text dimColor>{spSummary(router)}</Text>,
+    onSelect: () => setSub({ n: "sp" }),
+  });
+  const toolsRow = (badge: boolean): MenuItem => ({
+    label: "Claude Tools Hooker",
+    value: router.disabledTools.length ? <Text>{router.disabledTools.length} off</Text> : <Text dimColor>all on</Text>,
+    onSelect: goTools,
+  });
+  const searchRow: MenuItem = {
+    label: "WebSearch Hook",
+    value: router.webSearch.enabled ? (
+      <Text>Enable · {pickSearchProvider(router.webSearch)?.name ?? "no provider"}</Text>
+    ) : (
+      <Text dimColor>Disable</Text>
+    ),
+    onSelect: () => setSub({ n: "search" }),
+  };
+  const portRow: MenuItem = {
+    label: "Port",
+    value:
+      editPort !== null ? (
+        <TextInput
+          value={editPort}
+          onChange={(x) => setEditPort(x.replace(/\D/g, ""))}
+          onSubmit={() => {
+            const v = editPort;
+            setEditPort(null);
+            void applyPort(v);
+          }}
+        />
+      ) : (
+        String(router.port)
+      ),
+    onSelect: () => setEditPort(String(router.port)),
+  };
+  const nextRow = (go: () => void): MenuItem => ({ label: "→ Next", onSelect: go, onRight: go });
+  // the setup's provider step: Next needs a provider, and it is what turns the router on
+  const providersNext = () => {
+    if (!router.providers.length) return notify(false, "Add a provider first (or go back and skip the Router)");
+    const want = passthrough ?? router.claudePassthrough;
+    if (want && !router.claudePassthrough && noLogin()) return;
+    if (!router.enabled) return void turnOn({ claudePassthrough: want }).then(() => onNext?.());
+    if (want !== router.claudePassthrough) return void togglePassthrough().then(() => onNext?.());
+    onNext?.();
+  };
 
   const routerStatus = `${alive === null ? "…" : alive ? "● running" : "○ stopped"} · 127.0.0.1:${router.port}${auto ? " · autostart" : ""}`;
   let title = "Router";
@@ -614,9 +701,33 @@ export function RouterScreen({
         onSelect: () => setSub({ n: "form", id: p.id }),
       })),
       { label: "+ Add provider", onSelect: () => setSub({ n: "presets" }) },
-      { label: "← Back", onSelect: () => setSub({ n: "home" }) },
+      ...(onNext ? [nextRow(providersNext)] : []),
+      { label: "← Back", onSelect: back },
     ];
     hint = `● - provider of the chosen model · ${NAV_HINT}`;
+    if (entry === "providers") {
+      title = "Connect a provider";
+      hint = `● - provider of the chosen model · ${NAV_HINT.replace("←/Esc back", "← previous step · Esc leave the setup")}`;
+      note =
+        "Claude Code talks to the router (127.0.0.1), the router talks to this OpenAI-compatible provider. " +
+        "Add one now (more any time in Router -> Providers); Next turns the router on" +
+        (passthrough
+          ? " in mixed mode: Claude models (sonnet/opus/haiku) stay on your subscription, provider,model rows go here."
+          : ".");
+    }
+  } else if (sub.n === "features") {
+    title = "Router features";
+    note = "All optional and off by default. Every one of them stays in the Router menu, to change later.";
+    items = [
+      passthroughRow(false),
+      spRow(false),
+      toolsRow(false),
+      searchRow,
+      portRow,
+      ...(onNext ? [nextRow(onNext)] : []),
+      { label: "← Back", onSelect: back },
+    ];
+    hint = editPort !== null ? `Digits only · ${EDIT_HINT}` : "Enter/←/→ toggle or open · Esc leave the setup";
   } else {
     note = ROUTER_NOTE;
     head = chrome + 3; // title + status line + margin
@@ -643,21 +754,23 @@ export function RouterScreen({
         onLeft: toggleScale,
         onRight: toggleScale,
       },
-      {
-        label: "Claude via subscription",
-        badge: "(NEW)",
-        flag: router.claudePassthrough,
-        value: <Text dimColor>{router.claudePassthrough ? "Claude models use your login" : "all models go to providers"}</Text>,
-        onSelect: togglePassthrough,
-        onLeft: togglePassthrough,
-        onRight: togglePassthrough,
-      },
-      {
-        label: "System Prompt Replacer",
-        badge: "(NEW)",
-        value: <Text dimColor>{spSummary(router)}</Text>,
-        onSelect: () => setSub({ n: "sp" }),
-      },
+      passthroughRow(true),
+      toolsRow(true),
+      spRow(true),
+      ...(router.ui.hideDesktop
+        ? []
+        : [
+            {
+              label: "Claude Desktop Router",
+              badge: "(BETA)",
+              value: router.desktop.enabled ? (
+                <Text>Enable · {router.desktop.aliases.length} models</Text>
+              ) : (
+                <Text dimColor>Disable</Text>
+              ),
+              onSelect: () => setSub({ n: "desktop" }),
+            } as MenuItem,
+          ]),
       {
         label: "Reasoning Effort",
         badge: "(NEW)",
@@ -668,58 +781,13 @@ export function RouterScreen({
         ),
         onSelect: () => setSub({ n: "effort" }),
       },
-      {
-        label: "Claude Tools Hooker",
-        badge: "(BETA)",
-        value: router.disabledTools.length ? (
-          <Text>{router.disabledTools.length} off</Text>
-        ) : (
-          <Text dimColor>all on</Text>
-        ),
-        onSelect: goTools,
-      },
-      {
-        label: "Claude Desktop Router",
-        badge: "(BETA)",
-        value: router.desktop.enabled ? (
-          <Text>Enable · {router.desktop.aliases.length} models</Text>
-        ) : (
-          <Text dimColor>Disable</Text>
-        ),
-        onSelect: () => setSub({ n: "desktop" }),
-      },
-      {
-        label: "WebSearch Hook",
-        value: router.webSearch.enabled ? (
-          <Text>Enable · {pickSearchProvider(router.webSearch)?.name ?? "no provider"}</Text>
-        ) : (
-          <Text dimColor>Disable</Text>
-        ),
-        onSelect: () => setSub({ n: "search" }),
-      },
+      searchRow,
       {
         label: "Providers",
         value: String(router.providers.length),
         onSelect: () => setSub({ n: "providers" }),
       },
-      {
-        label: "Port",
-        value:
-          editPort !== null ? (
-            <TextInput
-              value={editPort}
-              onChange={(x) => setEditPort(x.replace(/\D/g, ""))}
-              onSubmit={() => {
-                const v = editPort;
-                setEditPort(null);
-                void applyPort(v);
-              }}
-            />
-          ) : (
-            String(router.port)
-          ),
-        onSelect: () => setEditPort(String(router.port)),
-      },
+      portRow,
       { label: "Logs", onSelect: () => setSub({ n: "log" }) },
       { label: "← Back", onSelect: onBack },
     ];
@@ -736,7 +804,8 @@ export function RouterScreen({
       <Box marginTop={1}>
         <Menu
           items={items}
-          onBack={sub.n === "home" ? onBack : back}
+          onBack={back}
+          onEscape={sub.n === root ? onEscape : undefined}
           isActive={editPort === null}
           cursorKey={`router:${sub.n}`}
           reserved={reserved}

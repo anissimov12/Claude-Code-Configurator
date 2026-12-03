@@ -1,6 +1,6 @@
 {
   "name": "statusline",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "The line under the prompt input: (context used/total · subscription usage) | model title. On Claude Code Desktop the same figures ride the footer's mode labels. Each part is switched in ccfg (Extra → statusline → s) or in ~/.claude-config/statusline.json.",
   "author": { "name": "myryafka", "email": "github.com/anissimov12" },
   "types": "./types/index.d.ts"

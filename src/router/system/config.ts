@@ -207,10 +207,18 @@ export function loadRouter(): RouterConfig {
     desktop: parseDesktop(raw.desktop),
     systemPrompt: parseSystemPrompt(raw.systemPrompt),
     effortRouting: raw.effortRouting === true,
+    ui: {
+      disableBadges: raw.ui?.disableBadges === true,
+      disableNotes: raw.ui?.disableNotes === true,
+      hideDesktop: raw.ui?.hideDesktop === true,
+      ignoreUpdate: raw.ui?.ignoreUpdate === true,
+      configRow: raw.ui?.configRow === true,
+    },
     lastSeenSystemPrompt:
       typeof raw.lastSeenSystemPrompt === "string" && raw.lastSeenSystemPrompt
         ? raw.lastSeenSystemPrompt
         : undefined,
+    setupPending: raw.setupPending === true ? true : undefined,
     providers,
     backup: raw.backup && typeof raw.backup === "object" ? raw.backup : undefined,
     backupHelper:

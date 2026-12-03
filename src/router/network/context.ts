@@ -313,7 +313,10 @@ export const factorFor = (pId: string, model: string) => tokFactors.get(`${pId},
 function learnFactor(pId: string, model: string, estUsed: number, realIn: number) {
   if (!(estUsed > 100) || !(realIn > 0)) return;
   const key = `${pId},${ctxKey(model)}`;
-  const obs = Math.min(5, Math.max(0.2, realIn / estUsed));
+  // floor 0.02, not 0.2: a history heavy with escaped-JSON / base64 payload really costs ~0.13 tokens per
+  // chars/4, and a floor above that pinned the factor at 0.2 - every in-flight estimate then read ~50% over
+  // the provider's figure (294k of a 200k window while the provider counted 194k)
+  const obs = Math.min(5, Math.max(0.02, realIn / estUsed));
   tokFactors.set(key, obs * 0.7 + (tokFactors.get(key) ?? 1) * 0.3);
   saveFactors();
 }

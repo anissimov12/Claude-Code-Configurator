@@ -8,7 +8,7 @@
 
 /* src/core.tsx (main point on running program) */
 import { render } from "ink";
-import { App, FocusRing } from "./cli/app";
+import { App } from "./cli/app";
 import { argv, CONFIG_PATH, loadConfig, saveConfig, withLoginHelper, type Json } from "./config";
 import { stripLegacyWindowEnv } from "./cli/data/router";
 import { loadRouter, runRouter } from "./router";
@@ -81,11 +81,9 @@ if (argv.includes("--router")) {
   process.on("SIGTERM", onSignal);
 
   const app = render(
-    <>
-      <App initial={initial} />
-      <FocusRing />
-    </>,
-    { maxFps: 60 },
+    <App initial={initial} />,
+    /* 60 -> 120 */
+    { maxFps: 120 },
   );
   void app.waitUntilExit();
 }

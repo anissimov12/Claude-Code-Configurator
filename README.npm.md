@@ -2,6 +2,13 @@
 
 # Claude Code Configurator (`ccfg`)
 
+<img src="https://raw.githubusercontent.com/anissimov12/Claude-Code-Configurator/master/assets/credits.gif" alt="ccfg credits screen" />
+
+[![Language](https://img.shields.io/badge/Language-TypeScript%205.x-white?style=flat-square&labelColor=black&color=white&logo=typescript&logoColor=white)]()
+[![Built with](https://img.shields.io/badge/Built%20with-Ink%20%2B%20React-white?style=flat-square&labelColor=black&color=white)]()
+[![Proxy](https://img.shields.io/badge/Proxy-Local%20only%20(127.0.0.1)-white?style=flat-square&labelColor=black&color=white)]()
+[![License](https://img.shields.io/badge/License-PolyForm%20Noncommercial%201.0.0-white?style=flat-square&labelColor=black&color=white)](https://github.com/anissimov12/Claude-Code-Configurator/blob/master/LICENSE.txt)
+
 <p align="center">
   <a href="https://github.com/anissimov12/Claude-Code-Configurator">GitHub</a>
   &nbsp;·&nbsp;
@@ -9,11 +16,6 @@
   &nbsp;·&nbsp;
   <a href="https://github.com/anissimov12/Claude-Code-Configurator/blob/master/LICENSE.txt">LICENSE</a>
 </p>
-
-[![Language](https://img.shields.io/badge/Language-TypeScript%205.x-white?style=flat-square&labelColor=black&color=white&logo=typescript&logoColor=white)]()
-[![Built with](https://img.shields.io/badge/Built%20with-Ink%20%2B%20React-white?style=flat-square&labelColor=black&color=white)]()
-[![Proxy](https://img.shields.io/badge/Proxy-Local%20only%20(127.0.0.1)-white?style=flat-square&labelColor=black&color=white)]()
-[![License](https://img.shields.io/badge/License-PolyForm%20Noncommercial%201.0.0-white?style=flat-square&labelColor=black&color=white)](https://github.com/anissimov12/Claude-Code-Configurator/blob/master/LICENSE.txt)
 
 **Claude Code Configurator** - a small terminal app: Claude Code `settings.json` (custom `/models` list, disable all telemetry, error reporting, auto-updater, etc), context scale factor, router, claude tools hooking, claude tools disable, hooking default tool WebSearch on custom provider, etc...
 
@@ -137,7 +139,21 @@ npm run dev             # start with node.js
 
 ## [Compatibility](https://github.com/anissimov12/Claude-Code-Configurator/blob/master/claude.req.version)
 
-Tested against Claude Code **v2.1.242 - v2.1.318**
+Tested against Claude Code **v2.1.242 - v2.1.335+** (tested on v2.1.335)
+
+---
+
+## Support the project
+
+ccfg is free and developed in spare time. If it saves you time, you can support the author:
+
+| Coin | Address |
+| --- | --- |
+| ETH | `0x5a3C1f348A5b03D1230DdD3099b6F26520dCdF97` |
+| BTC | `bc1qsgsu9sszk46gxj7xek7eujcluahkfu3ryn8jl6` |
+| TRON | `THX1seqksC8h3He3PE2c2BadZ9XkumFatx` |
+
+Double-check an address before sending - crypto transfers cannot be reversed.
 
 ---
 

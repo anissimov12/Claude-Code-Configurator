@@ -398,7 +398,7 @@ const ratioIn = new Map<string, number>()
 const ratioOut = new Map<string, number>()
 const learn = (m: Map<string, number>, key: string, est: number, real: number) => {
   if (!key || !(est > 100) || !(real > 0)) return
-  const obs = Math.min(5, Math.max(0.2, real / est))
+  const obs = Math.min(5, Math.max(0.02, real / est)) // floor 0.02: see the router's learnFactor
   m.set(key, obs * 0.7 + (m.get(key) ?? 1) * 0.3)
 }
 
@@ -578,13 +578,35 @@ const setEffort = async ($: EngineInterface, effort: string | number | undefined
   await update($, effortAtom, () => next)
 }
 
+// The engine's own estimate over every category (system prompt, tool schemas, memory files, skills, messages)
+// as the fill, on Claude Code's scale and never through the router's - so it is not divided by k, only turned into the
+// provider's real tokens by the learned chars→tokens factor. Used at the session's start and right after a compaction.
+type Breakdown = { totalTokens: number; categories: readonly { name: string; kind: string; tokens: number }[] }
+const breakdownBase = (c: RouterCfg | null, bd: Breakdown): number => {
+  let out = Math.round(bd.totalTokens * curRin)
+  // The router replaces the system prompt with its own text, so the engine's System prompt category prices a
+  // prompt the provider never sees. Swap it for our estimate of the router's text, in real units — Lean is covered
+  // too: applying Lean stores its text into custom, and promptToSend sends custom (useLean only labels it), so the
+  // condition is "enabled and a saved text".
+  const sp = c?.systemPrompt
+  const spCustom = (sp?.custom ?? '').trim()
+  if (c && c.enabled && sp?.enabled && spCustom) {
+    const sysRow = bd.categories.find((r) => /system prompt/i.test(r.name) && r.kind === 'used')
+    out = Math.round((bd.totalTokens - (sysRow?.tokens ?? 0)) * curRin) + Math.round(est(spCustom.length) * curRin)
+  }
+  return out
+}
+
 const writeNow = ($: EngineInterface, snap: boolean) => {
   const used = base + Math.round(accOut * curRout + accIn * curRin)
   if (!snap && displayOf(used) === displayOf(shown)) {
     return undefined
   }
   shown = used
-  return update($, usageAtom, () => ({ window: win, used }))
+  // A fill never reads past its window: an estimate that overshoots (before the step's own figures land,
+  // or while a compaction is running) would draw `294.5k/200k` of a model that is at 97%.
+  const drawn = win > 0 ? Math.min(used, win) : used
+  return update($, usageAtom, () => ({ window: win, used: drawn }))
 }
 
 // The /model pick (or Alt+P) lands in the session at once, but no step runs until the next prompt. The
@@ -680,19 +702,7 @@ export const register: Register = (on) => {
         // Claude-tokenizer units become the provider's real tokens through the
         // learned chars→tokens factor (1 until a step teaches it) — the same
         // conversion the transcript seed and the streaming estimates ride.
-        const bd = known.context.breakdown
-        base = Math.round(bd.totalTokens * curRin)
-        // The router replaces the system prompt with its own text, so the engine's
-        // System prompt category prices a prompt the provider never sees. Swap it for
-        // our estimate of the router's text, in real units — Lean is covered too:
-        // applying Lean stores its text into custom, and promptToSend sends custom
-        // (useLean only labels it), so the condition is "enabled and a saved text".
-        const sp = c0?.systemPrompt
-        const spCustom = (sp?.custom ?? '').trim()
-        if (c0 && c0.enabled && sp?.enabled && spCustom) {
-          const sysRow = bd.categories.find((r) => /system prompt/i.test(r.name) && r.kind === 'used')
-          base = Math.round((bd.totalTokens - (sysRow?.tokens ?? 0)) * curRin) + Math.round(est(spCustom.length) * curRin)
-        }
+        base = breakdownBase(c0, known.context.breakdown)
         // A fresh session has sent nothing: the breakdown prices Claude Code's own
         // prompt and tool schemas against a context the model does not hold yet, and
         // the first step's snap only replaces this seed once the step's request has
@@ -735,6 +745,31 @@ export const register: Register = (on) => {
       // No figures this session will report: the measure hook seeds later.
     }
     return started
+  })
+
+  // A compaction replaces the history with its summary, but the engine's fill figure stays the last RESPONSE's -
+  // the one that was about to overflow the window - until the next response of the main thread reports (the
+  // measure fires after a turn, and a compaction is not one). The fork that summarizes runs as a step of its own
+  // (agentId set: turn.step passes it by), so nothing else would move the line: it stood at the old figure, past the
+  // window, for as long as the summary took and a step after. Seed it from the engine's breakdown the moment the
+  // compaction lands; the next step's own figures snap it exact. Only the main conversation's installed compaction:
+  // a subagent's own, a precompute (installs nothing) and a skip leave the line alone.
+  on('session.compact', async ($, e, next) => {
+    const r = await next(e)
+    if (e.agentId === undefined && e.trigger !== 'precompute' && r.messages) {
+      try {
+        const bd = (await $.session.usage({ breakdown: 'summary' })).context.breakdown
+        if (bd) {
+          base = breakdownBase(await loadRouter($), bd)
+          accIn = 0
+          accOut = 0
+          await writeNow($, true)
+        }
+      } catch {
+        // No breakdown: the next step's figures set the line.
+      }
+    }
+    return r
   })
 
   on('session.end', async ($, e, next) => {
