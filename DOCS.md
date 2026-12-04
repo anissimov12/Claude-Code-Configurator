@@ -4,7 +4,7 @@ This document explains what is **not visible in the interface**: how every scree
 non-obvious toggles mean, which files get created, what needs a Claude Code restart, and how to
 connect Claude Code Desktop to the local router.
 
-- Doc version: matches `ccfg` **0.5.0**
+- Doc version: matches `ccfg` **0.5.1**
 - Tested Claude Code versions: **v2.1.242 – v2.1.335+** (tested on v2.1.335) (see `claude.req.version`)
 - License: PolyForm Noncommercial 1.0.0 — noncommercial use only
 
@@ -1079,5 +1079,5 @@ Principles worth keeping:
 
 ---
 
-*This document matches `ccfg` 0.5.0. When the program updates, check `≡ Changelog` in the TUI and
+*This document matches `ccfg` 0.5.1. When the program updates, check `≡ Changelog` in the TUI and
 `claude.req.version` — the supported Claude Code versions are recorded there.*

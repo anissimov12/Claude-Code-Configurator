@@ -20,7 +20,7 @@ export const CONFIG_PATH =
     ? resolve(argv[fileIdx + 1]!.replace(/^~/, homedir()))
     : join(homedir(), ".claude", "settings.json");
 
-export const APP_VERSION = "0.5.0"; // keep in sync with package.json version
+export const APP_VERSION = "0.5.1"; // keep in sync with package.json version
 
 /* The key as settings.json keeps it: our own apiKeyHelper is "echo <token>" - a helper of
  * any other shape is the user's own command and ccfg never rewrites or deletes it. */
@@ -31,6 +31,14 @@ export const ourApiKeyHelperToken = (cfg: Json) =>
 
 /* The changelog (shown full-screen from the main menu). Newest first. */
 export const CHANGELOG: { ver: string; notes: string[] }[] = [
+  {
+    ver: "0.5.1",
+    notes: [
+      "Credits (NEW): the last main-menu row opens full-screen credits (replaces the old hidden Made-by key sequence); ←/→ switch it to Show current config and ccfg remembers the choice",
+      "README: Support the project (donation addresses) and the credits animation",
+      "Support for Claude Code v2.1.335+",
+    ],
+  },
   {
     ver: "0.5.0",
     notes: [
@@ -48,7 +56,7 @@ export const CHANGELOG: { ver: string; notes: string[] }[] = [
       "Model lists: every provider is asked at once, refused providers stay listed with a custom-ID row",
       "Dropped CLAUDE_CODE_MAX_CONTEXT_TOKENS and CLAUDE_CODE_DISABLE_1M_CONTEXT (ccfg clears them)",
       "Auto-compact fixes: statusline no longer draws a fill past the window (the router's estimate factor could not go below 0.2, so an estimate read ~50% over the provider's figure and the line jumped 294k -> 194k -> 294k), and it reseeds right after a compaction; auto-continue counts its cap per run without a tool call and ignores the compaction fork's steps",
-      "Support for Claude Code v2.1.335+; README: install (npm) and developer sections",
+      "Support for Claude Code v2.1.332+; README: install (npm) and developer sections",
     ],
   },
   {

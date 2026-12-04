@@ -54,7 +54,7 @@ import {
   type PluginState,
   type Probe,
 } from "./data/plugins";
-import { Hint, Menu, NAV_HINT } from "./ui/menu";
+import { Hint, Menu, NAV_HINT, type MenuItem } from "./ui/menu";
 import { chromeFor, ChromeContext, textRows, useTerminal } from "./ui/terminal";
 import { ProviderForm } from "./screens/provider";
 import { PickerScreen } from "./screens/picker";
@@ -97,6 +97,7 @@ export function App({ initial, routerInitial }: { initial: Json; routerInitial?:
     !existsSync(CFG_FILE) || router.setupPending ? { name: "welcome" } : { name: "main" },
   );
   const [status, setStatus] = useState<{ ok: boolean; text: string } | null>(null);
+  const [mainRow, setMainRow] = useState(-1); // the main menu's cursor row (Menu reports it)
   setUiPrefs(router.ui); // the TUI switches (badges/notes/...) are read by every screen from one place
   const [probe, setProbe] = useState<Probe | null>(null);
   /* `claude plugin ...` runs as a child process, asynchronously: the UI never waits for it.
@@ -136,7 +137,6 @@ export function App({ initial, routerInitial }: { initial: Json; routerInitial?:
   }, [status]);
   const mainHint = "↑↓ select · →/Enter open · Ctrl+C quit";
   const providersHint = `● - active provider · ${NAV_HINT}`;
-  const mainChrome = chromeFor({ rows, columns, head: chrome, hint: mainHint });
   const provChrome = chromeFor({ rows, columns, head: chrome + 2, hint: providersHint });
 
   const env: Env = cfg.env ?? {};
@@ -463,42 +463,43 @@ export function App({ initial, routerInitial }: { initial: Json; routerInitial?:
     );
   } else 
 if (screen.name === "main") {
+    const mainItems: MenuItem[] = [
+      {
+        label: "⇄ Router",
+        value: router.enabled
+          ? `● on · ${activeOf(router)?.name ?? "no provider"}`
+          : "off",
+        onSelect: () => go({ name: "router" }),
+      },
+      { label: "⇉ Connection", value: router.enabled ? "via Router" : current.name, onSelect: () => go({ name: "providers" }) },
+      { label: "≅ Models (/models)", value: `${picker.options.length} items`, onSelect: () => go({ name: "picker" }) },
+      { label: "⚙ Settings (for claude)", onSelect: () => go({ name: "settings" }) },
+      {
+        label: "✚ Extra (plugins)",
+        value: probe
+          ? probe.ok
+            ? `${probe.plugins.filter((p) => p.installed && p.enabled).length}/${probe.plugins.length} on`
+            : "no claude CLI"
+          : "…",
+        onSelect: () => go({ name: "extra" }),
+      },
+      { label: "≡ Changelog", badge: "(NEW)", onSelect: () => go({ name: "changelog" }) },
+      {
+        label: router.ui.configRow ? "Show current config" : "♥ Credits",
+        onSelect: () => go({ name: router.ui.configRow ? "view" : "credits" }),
+        onLeft: flipLastRow,
+        onRight: flipLastRow,
+      },
+    ];
+    /* on the last row → no longer just opens it: ←/→ flip Credits / Show current config, and the controls say so
+     * (only while the cursor is there) */
+    const onSwitchRow = mainRow === mainItems.length - 1;
+    const hint = onSwitchRow ? "↑↓ select · Enter open · ←/→ switch · Ctrl+C quit" : mainHint;
+    const mainChrome = chromeFor({ rows, columns, head: chrome, hint });
     body = (
       <>
-        <Menu
-          cursorKey="main"
-          reserved={mainChrome.reserved}
-          items={[
-            {
-              label: "⇄ Router",
-              value: router.enabled
-                ? `● on · ${activeOf(router)?.name ?? "no provider"}`
-                : "off",
-              onSelect: () => go({ name: "router" }),
-            },
-            { label: "⇉ Connection", value: router.enabled ? "via Router" : current.name, onSelect: () => go({ name: "providers" }) },
-            { label: "≅ Models (/models)", value: `${picker.options.length} items`, onSelect: () => go({ name: "picker" }) },
-            { label: "⚙ Settings (for claude)", onSelect: () => go({ name: "settings" }) },
-            {
-              label: "✚ Extra (plugins)",
-              value: probe
-                ? probe.ok
-                  ? `${probe.plugins.filter((p) => p.installed && p.enabled).length}/${probe.plugins.length} on`
-                  : "no claude CLI"
-                : "…",
-              onSelect: () => go({ name: "extra" }),
-            },
-            { label: "≡ Changelog", badge: "(NEW)", onSelect: () => go({ name: "changelog" }) },
-            {
-              label: router.ui.configRow ? "Show current config" : "♥ Credits",
-              value: "←/→ switch",
-              onSelect: () => go({ name: router.ui.configRow ? "view" : "credits" }),
-              onLeft: flipLastRow,
-              onRight: flipLastRow,
-            },
-          ]}
-        />
-        {mainChrome.showHint ? <Hint>{mainHint}</Hint> : null}
+        <Menu cursorKey="main" reserved={mainChrome.reserved} onCursor={setMainRow} items={mainItems} />
+        {mainChrome.showHint ? <Hint>{hint}</Hint> : null}
       </>
     );
   } else if (screen.name === "providers") {

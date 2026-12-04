@@ -1,6 +1,6 @@
 {
   "name": "@myryafka/claude-config",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "Terminal configurator for Claude Code: provider presets, /model management, env settings, and a local Anthropic-to-OpenAI router with WebSearch hook and tools filter",
   "type": "module",
   "license": "PolyForm-Noncommercial-1.0.0",
