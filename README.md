@@ -145,7 +145,7 @@ ccfg is free and developed in spare time. If it saves you time, you can support 
 | BTC | `bc1qsgsu9sszk46gxj7xek7eujcluahkfu3ryn8jl6` |
 | TRON | `THX1seqksC8h3He3PE2c2BadZ9XkumFatx` |
 
-Double-check an address before sending - crypto transfers cannot be reversed.
+*Double-check an address before sending*
 
 ---
 
