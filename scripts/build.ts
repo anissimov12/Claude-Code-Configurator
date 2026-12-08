@@ -7,7 +7,8 @@
  * `bun build --compile` takes --windows-icon only for a Windows target and refuses it for any other,
  * so a plain package.json script cannot carry the flag for everyone. This one adds icon.ico when the
  * build runs on Windows (the shipped bin/ccfg.exe); other hosts build without it. The release
- * workflow cross-compiles the Windows assets itself and passes the flag there.
+ * workflow builds the Windows assets in a job of their own on a Windows runner: the flag does not work
+ * when cross-compiling from Linux ("only available when compiling on Windows").
  * Extra arguments go to bun build as they are:  bun run build -- --minify */
 
 import { spawnSync } from "node:child_process";
