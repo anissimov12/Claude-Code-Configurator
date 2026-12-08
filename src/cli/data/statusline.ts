@@ -24,6 +24,8 @@ export type StatuslineConfig = {
   usageWindow: UsageWindow;
   /** the model's title after the brackets */
   model: boolean;
+  /** the reasoning effort after the model title (`· ◐ Medium`) */
+  effort: boolean;
   /** cut the engine's key hints (esc to interrupt, ctrl+c to copy, ...) off the line */
   hideHints: boolean;
 };
@@ -33,6 +35,7 @@ export const STATUSLINE_DEFAULT: StatuslineConfig = {
   usage: true,
   usageWindow: "five_hour",
   model: true,
+  effort: true,
   hideHints: false,
 };
 
@@ -48,6 +51,7 @@ export function loadStatusline(file = STATUSLINE_FILE): StatuslineConfig {
       usage: j.usage !== false,
       usageWindow: j.usageWindow === "seven_day" || j.usageWindow === "both" ? j.usageWindow : "five_hour",
       model: j.model !== false,
+      effort: j.effort !== false,
       hideHints: j.hideHints === true,
     };
   } catch {

@@ -6,6 +6,7 @@
 
 import { createContext, useContext, useEffect, useState } from "react";
 import { useStdout } from "ink";
+import { uiPrefs } from "./prefs";
 
 export const clampIndex = (i: number, len: number) =>
   len <= 0 ? 0 : Math.min(Math.max(i, 0), len - 1);
@@ -61,6 +62,7 @@ export const chromeFor = ({
   note?: string;
 }) => {
   const hintRows = 1 + textRows(hint, columns); // the hint sits under its own blank
+  if (uiPrefs.disableNotes) note = undefined; // Settings => TUI => Disable notes
   const noteRows = note ? 1 + textRows(note, columns) : 0;
   const room = rows - head;
   const showHint = room - hintRows >= LIST_FLOOR;

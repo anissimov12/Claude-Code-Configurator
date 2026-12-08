@@ -15,7 +15,8 @@ import { ANTHROPIC_ACTIVE, getLastProvider, isPassthrough, modelNames, resolveMo
 import { forwardToAnthropic } from "./passthrough";
 import { capWindow, contextFor, contextView, factorFor, knownContext, manualContext, nativeFor, noteArrival, noteCompletion, scaleFor, scaleTok, type ServedRec } from "../network/context";
 import { desktopError, desktopTarget } from "../network/desktop";
-import { buildUpstream, systemText } from "../convert/request";
+import { byModel, routeBudget, routeEffort } from "../convert/effort";
+import { buildUpstream, systemText, upstreamMax } from "../convert/request";
 import { convertResponse } from "../convert/response";
 import { streamResponse, synthesizeStream } from "../convert/stream";
 import { handleWebSearch, isWebSearchRequest } from "../websearch";
@@ -140,7 +141,8 @@ export async function handleMessages(req: Request, cfg: RouterConfig, search = "
    * replaces it (the record happens even when the hook is on - the original is what the editor
    * should be able to start from, and the replacement is what the log and the provider see) */
   const sp = cfg.systemPrompt;
-  recordSystemPrompt(cfg, systemText(body.system));
+  // only the main thread's prompt: the background calls (titles, summaries: no tools) carry small prompts of their own
+  if (mainThread) recordSystemPrompt(systemText(body.system));
   const spTag = ` | system=${sp.enabled ? `${sp.useLean ? "lean" : "custom"}` : "claude_code"}`;
   const sent = applySystemPrompt(body, sp);
   if (sent.replaced) {
@@ -150,7 +152,15 @@ export async function handleMessages(req: Request, cfg: RouterConfig, search = "
     );
   }
 
-  const tag = `${incoming || "(none)"} -> ${provider.id},${model}${window ? ` [ctx ${window} ${ctxSrc}]` : ""}${spTag}`;
+  // Reasoning Effort Router: the /effort Claude Code asked for, landed on this model's own ladder
+  const eff = cfg.effortRouting ? routeEffort(body, byModel(provider.efforts, model)) : null;
+  // ...and the thinking-block limit (the model's override, else Claude Code's budget_tokens) under the output cap
+  const bud = cfg.effortRouting ? routeBudget(body, byModel(provider.thinking, model), upstreamMax(body, provider)) : null;
+  const effTag = eff
+    ? ` | effort=${eff.thinkingOff ? "thinking off" : (eff.asked ?? "none in request")}${eff.sent ? ` -> ${eff.sent}` : " (not sent)"}` +
+      (bud ? ` | think_budget=${bud.tokens} (${bud.param})` : "")
+    : "";
+  const tag = `${incoming || "(none)"} -> ${provider.id},${model}${window ? ` [ctx ${window} ${ctxSrc}]` : ""}${spTag}${effTag}`;
   if (cfg.logSystemPrompts) logSystemPrompt(sent.body, "MESSAGES", tag); // always the full, unfiltered request
   recordTools(parseTools(sent.body.tools));
   const toolFilter = applyToolFilter(sent.body, cfg.disabledTools, cfg.ignoreMcp);
@@ -179,7 +189,7 @@ export async function handleMessages(req: Request, cfg: RouterConfig, search = "
     up = await fetch(upstreamEndpoint(provider), {
       method: "POST",
       headers,
-      body: JSON.stringify(buildUpstream(body, provider, model)),
+      body: JSON.stringify(buildUpstream(body, provider, model, eff?.sent ?? null, bud)),
       signal: ac.signal,
     });
   } catch (e) {

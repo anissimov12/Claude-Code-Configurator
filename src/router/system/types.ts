@@ -28,6 +28,15 @@ export interface ModelSampling {
   topK?: string;
 }
 
+/** the thinking-block limit of one model: which upstream parameter carries it and (optionally) a fixed value */
+export interface ModelThinking {
+  /** upstream body parameter, e.g. "thinking_budget_tokens" or a dotted path "reasoning.max_tokens";
+   *  empty = the budget is not sent */
+  param?: string;
+  /** tokens; empty = the budget Claude Code asked for (thinking.budget_tokens) */
+  budget?: string;
+}
+
 export interface RouterProvider {
   id: string; // used in "id,model"
   name: string;
@@ -41,6 +50,11 @@ export interface RouterProvider {
   probed?: Record<string, string>;
   /** manual sampling per model name (Model Settings in the /model editor) */
   sampling?: Record<string, ModelSampling>;
+  /** reasoning ladder per model name, lowest first ("minimal,low,medium,high"): the targets of the
+   *  Reasoning Effort Router (Router -> Reasoning Effort). No row = nothing is sent for that model. */
+  efforts?: Record<string, string>;
+  /** thinking-block limit per model name (Router -> Reasoning Effort): sent while the Reasoning Effort Router is on */
+  thinking?: Record<string, ModelThinking>;
 }
 
 /** one fake model ID of the Claude Desktop mode: it stands for a real model of a provider */
@@ -78,6 +92,15 @@ export interface SystemPromptConfig {
   custom: string;
 }
 
+export interface UiConfig {
+  disableBadges: boolean;
+  disableNotes: boolean;
+  hideDesktop: boolean;
+  ignoreUpdate: boolean;
+  /** the main menu's last row: false = "Credits" (default), true = "Show current config"; ←/→ on the row flip it */
+  configRow: boolean;
+}
+
 export interface RouterConfig {
   enabled: boolean;
   port: number;
@@ -98,6 +121,9 @@ export interface RouterConfig {
   /** Windows autostart choice as the user left it in the Autostart row (undefined = never decided);
    *  router on/off respects it, so toggling the router no longer overwrites the row's setting */
   autostart?: boolean;
+  /** Windows: the running router shows an icon in the notification area (tray). On unless turned off in
+   *  the Tray icon row; the router starts it with itself, the icon watches this value and goes away at once */
+  tray: boolean;
   /** (Beta) add [1m] to bound models in /model: Claude Code then shows the real window */
   suffix1m: boolean;
   /** write the full system prompt of every Claude Code request to system-prompts.log */
@@ -112,8 +138,16 @@ export interface RouterConfig {
   desktop: DesktopConfig;
   /** System Prompt hook: replace Claude Code's system prompt with ours */
   systemPrompt: SystemPromptConfig;
+  /** Reasoning Effort Router: Claude Code's /effort level is mapped onto each model's own ladder
+   *  (RouterProvider.efforts) and sent upstream as reasoning_effort. Off = no effort is sent. */
+  effortRouting: boolean;
+  /** Settings -> TUI: interface switches (ccfg only; the router itself ignores them) */
+  ui: UiConfig;
   /** the last system prompt Claude Code actually sent (the editor starts from it) */
   lastSeenSystemPrompt?: string;
+  /** the Welcome setup is under way (written by its saves, cleared when it ends): a Ctrl+C in the
+   *  middle brings the setup back on the next start, with everything set so far kept */
+  setupPending?: boolean;
   providers: RouterProvider[];
   /** settings.json env values that were replaced while the router is on */
   backup?: Record<string, string>;

@@ -7,11 +7,12 @@
 import { useEffect, useState } from "react";
 import { Text } from "ink";
 
-const STEP_MS = 90; // one sweep column per tick
-const PAUSE_TICKS = Math.round(1000 / STEP_MS); // rest ~1s after the sheen leaves the right edge
+const STEP_MS = 110; // one sweep column per tick
+const SWEEPS = 2; // the sheen runs this many times after the screen opens, then the badge stays still
+const REST_MS = 900; // quiet gap between two sweeps (no ticks, so no redraws)
 const DIM = 0x6f; // quiet grey
 const BRIGHT = 0xf2; // the highlight of the sweep
-const REST = 0.35; // grey during the pause (0..1 mix)
+const REST = 0.35; // grey at rest (0..1 mix)
 
 const grey = (t: number) => {
   const x = Math.round(DIM + (BRIGHT - DIM) * Math.min(1, Math.max(0, t)));
@@ -20,17 +21,31 @@ const grey = (t: number) => {
 };
 
 export function Shine({ text }: { text: string }) {
-  const [tick, setTick] = useState(0);
-  useEffect(() => {
-    const id = setInterval(() => setTick((t) => t + 1), STEP_MS);
-    return () => clearInterval(id);
-  }, []);
-
   const chars = [...text];
   const sweep = chars.length + 2; // the highlight leaves a little past the right edge
-  const cycle = sweep + PAUSE_TICKS;
-  const p = tick % cycle;
-  const moving = p < sweep;
+  /* p = the sweep column, -1 = at rest. The state changes only while the sheen moves: every
+   * change is a full-frame redraw of the TUI, so an endless animation made the screen flicker */
+  const [p, setP] = useState(-1);
+  useEffect(() => {
+    let run = 0;
+    let col = 0;
+    let timer: ReturnType<typeof setTimeout>;
+    const step = () => {
+      if (col < sweep) {
+        setP(col++);
+        timer = setTimeout(step, STEP_MS);
+      } else {
+        setP(-1);
+        if (++run < SWEEPS) {
+          col = 0;
+          timer = setTimeout(step, REST_MS);
+        }
+      }
+    };
+    timer = setTimeout(step, 300);
+    return () => clearTimeout(timer);
+  }, [sweep]);
+  const moving = p >= 0;
 
   return (
     <Text bold>

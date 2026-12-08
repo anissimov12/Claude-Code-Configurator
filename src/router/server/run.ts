@@ -9,6 +9,7 @@ import { log } from "../system/logging";
 import { loadLastProvider } from "../network/models";
 import { errorResponse, handleRequest } from "./handler";
 import { listenNode } from "./node";
+import { startTray } from "../system/tray";
 
 const isBun = typeof (globalThis as any).Bun !== "undefined";
 
@@ -61,4 +62,5 @@ export function runRouter() {
   process.on("SIGINT", () => process.exit(0));
   process.on("SIGTERM", () => process.exit(0));
   log(`router listening on 127.0.0.1:${cfg.port} (pid ${process.pid}) [${started}]`);
+  startTray(cfg); // Windows: an icon in the notification area; it leaves with the router
 }

@@ -5,6 +5,7 @@
 .      github.com/anissimov12       */
 
 /* src/cli/app.tsx (main TUI (React/Ink base), point)*/
+import { existsSync } from "node:fs";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Box, Text, useApp } from "ink";
 import {
@@ -19,7 +20,7 @@ import {
   type Json,
   type Env,
 } from "../config";
-import { loadRouter, saveRouter, type RouterConfig } from "../router";
+import { CFG_FILE, loadRouter, saveRouter, type RouterConfig } from "../router";
 import {
   ALIASES,
   applyProvider,
@@ -53,22 +54,25 @@ import {
   type PluginState,
   type Probe,
 } from "./data/plugins";
-import { Hint, Menu, NAV_HINT } from "./ui/menu";
+import { Hint, Menu, NAV_HINT, type MenuItem } from "./ui/menu";
 import { chromeFor, ChromeContext, textRows, useTerminal } from "./ui/terminal";
 import { ProviderForm } from "./screens/provider";
 import { PickerScreen } from "./screens/picker";
 import { ChangelogScreen } from "./screens/changelog";
+import { KIND_LABEL, UpdateScreen } from "./screens/update";
+import { checkForUpdate, installKind, type UpdateInfo } from "./data/update";
 import { ExtraScreen } from "./screens/extra";
 import { StatuslineScreen } from "./screens/statusline";
-import { hasSubscription } from "./data/subscription";
+import { claudeLogin, hasSubscription } from "./data/subscription";
 import { Settings } from "./screens/settings";
 import { RouterScreen } from "./screens/router";
 import { ToolsScreen } from "./screens/tools";
 import { ToolsDenyScreen } from "./screens/toolsdeny";
 import { deniedTools } from "./data/toolsdeny";
+import { setUiPrefs } from "./ui/prefs";
 import { ViewScreen } from "./screens/view";
-
-export { FocusRing } from "./focus";
+import { WelcomeScreen } from "./screens/welcome";
+import { Credits } from "./credits";
 
 type Screen =
   | { name: "main" }
@@ -82,15 +86,35 @@ type Screen =
   | { name: "tools" }
   | { name: "toolsdeny" }
   | { name: "changelog" }
-  | { name: "view" };
+  | { name: "update"; info: UpdateInfo }
+  | { name: "view" }
+  | { name: "credits" }
+  | { name: "welcome" };
 
 export function App({ initial, routerInitial }: { initial: Json; routerInitial?: RouterConfig }) {
   const { exit } = useApp();
   const [cfg, setCfg] = useState<Json>(initial);
   const [router, setRouterState] = useState<RouterConfig>(() => routerInitial ?? loadRouter());
-  const [screen, setScreen] = useState<Screen>({ name: "main" });
+  /* the Welcome setup: a fresh install (no router.json yet), or a setup a Ctrl+C cut off */
+  const [screen, setScreen] = useState<Screen>(() =>
+    !existsSync(CFG_FILE) || router.setupPending ? { name: "welcome" } : { name: "main" },
+  );
   const [status, setStatus] = useState<{ ok: boolean; text: string } | null>(null);
+  const [mainRow, setMainRow] = useState(-1); // the main menu's cursor row (Menu reports it)
+  setUiPrefs(router.ui); // the TUI switches (badges/notes/...) are read by every screen from one place
   const [probe, setProbe] = useState<Probe | null>(null);
+  /* a newer GitHub release than this build (checked in the background, at most every 6 h); "Ignore update" in
+   * Settings -> TUI turns the check and every sign of it off */
+  const [newer, setNewer] = useState<UpdateInfo | null>(null);
+  const update = router.ui.ignoreUpdate ? null : newer;
+  useEffect(() => {
+    if (router.ui.ignoreUpdate) return;
+    let alive = true;
+    void checkForUpdate().then((i) => alive && setNewer(i));
+    return () => {
+      alive = false;
+    };
+  }, [router.ui.ignoreUpdate]);
   /* `claude plugin ...` runs as a child process, asynchronously: the UI never waits for it.
    * A newer probe wins over an older one (probeSeq), and one mutation runs at a time (busyRef). */
   const probeSeq = useRef(0);
@@ -128,7 +152,6 @@ export function App({ initial, routerInitial }: { initial: Json; routerInitial?:
   }, [status]);
   const mainHint = "↑↓ select · →/Enter open · Ctrl+C quit";
   const providersHint = `● - active provider · ${NAV_HINT}`;
-  const mainChrome = chromeFor({ rows, columns, head: chrome, hint: mainHint });
   const provChrome = chromeFor({ rows, columns, head: chrome + 2, hint: providersHint });
 
   const env: Env = cfg.env ?? {};
@@ -176,6 +199,9 @@ export function App({ initial, routerInitial }: { initial: Json; routerInitial?:
       setCfg(synced);
     }
   }, [router.providers]);
+
+  /* the main menu's last row is Credits or "Show current config"; ←/→ flip it and router.json (ui.configRow) remembers */
+  const flipLastRow = () => setRouter({ ...router, ui: { ...router.ui, configRow: !router.ui.configRow } });
 
   const applyEnv = (changes: Record<string, string | null>, msg: string) =>
     commit(
@@ -257,21 +283,18 @@ export function App({ initial, routerInitial }: { initial: Json; routerInitial?:
   const cycleDefaultMode = (step: number) => {
     const next = cycleMode(mode, step);
     const stored = next === "manual" ? "default" : next; // Claude Code stores manual as "default"
-    if (commit(withPermissions(cfg, (p) => void (p.defaultMode = stored)), `Default permission mode: ${modeLabel(next)}`))
-      go({ name: "settings" });
+    commit(withPermissions(cfg, (p) => void (p.defaultMode = stored)), `Default permission mode: ${modeLabel(next)}`);
   };
 
   const toggleAutoMode = () => {
     const off = autoModeDisabled(cfg);
-    if (commit(withPermissions(cfg, (p) => void (off ? delete p.disableAutoMode : (p.disableAutoMode = "disable"))), `Auto mode: ${off ? "allowed" : "disabled"}`))
-      go({ name: "settings" });
+    commit(withPermissions(cfg, (p) => void (off ? delete p.disableAutoMode : (p.disableAutoMode = "disable"))), `Auto mode: ${off ? "allowed" : "disabled"}`);
   };
 
   // settings.json top-level "attribution": "" / "" / false drop the Claude Code watermarks
   const toggleAttribution = () => {
     const on = isAttributionOff(cfg);
-    if (commit(withAttribution(cfg, !on), `Claude attribution: ${on ? "restored" : "watermarks disabled"}`))
-      go({ name: "settings" });
+    commit(withAttribution(cfg, !on), `Claude attribution: ${on ? "restored" : "watermarks disabled"}`);
   };
 
   // settings.json top-level "syntaxHighlightingDisabled": true turns off syntax colors in diffs;
@@ -281,7 +304,7 @@ export function App({ initial, routerInitial }: { initial: Json; routerInitial?:
     const next = { ...cfg };
     if (off) delete next.syntaxHighlightingDisabled;
     else next.syntaxHighlightingDisabled = true;
-    if (commit(next, `Diffs syntax: ${off ? "on" : "off"}`)) go({ name: "settings" });
+    commit(next, `Diffs syntax: ${off ? "on" : "off"}`);
   };
 
   // Extra (plugins): install / on-off / delete through `claude plugin ... --json`. Claude Code
@@ -374,39 +397,131 @@ export function App({ initial, routerInitial }: { initial: Json; routerInitial?:
       });
   };
 
+  const notify = (ok: boolean, text: string) => setStatus({ ok, text: `${ok ? "✓" : "✗"} ${text}` });
+  const settingsProps = {
+    env,
+    apply: applyEnv,
+    router,
+    mode,
+    autoModeOff: autoModeDisabled(cfg),
+    onMode: cycleDefaultMode,
+    onAutoMode: toggleAutoMode,
+    onMaxContext: setMaxContext,
+    onHideLogin: toggleHideLogin,
+    attrOff: isAttributionOff(cfg),
+    onAttribution: toggleAttribution,
+    onSuffix1m: toggleSuffix1m,
+    onTimezone: toggleTimezone,
+    diffSyntax: cfg.syntaxHighlightingDisabled !== true,
+    onDiffSyntax: toggleDiffSyntax,
+    onUi: (key: keyof RouterConfig["ui"]) => setRouter({ ...router, ui: { ...router.ui, [key]: !router.ui[key] } }),
+  };
+  const pickerScreen = (rset: (next: RouterConfig) => boolean, onBack: () => void) => (
+    <PickerScreen
+      options={picker.options}
+      replace={picker.replace}
+      importable={importable}
+      restricted={Array.isArray(cfg.availableModels)}
+      router={router}
+      setRouter={rset}
+      bind={router.enabled}
+      currentName={current.name}
+      save={(options, replace, msg) => commit(writePicker(cfg, options, replace), msg)}
+      notify={notify}
+      onBack={onBack}
+    />
+  );
+
   let body: ReactNode;
 
-  if (screen.name === "main") {
+  if (screen.name === "welcome") {
+    /* every save of the setup marks it unfinished, so a Ctrl+C brings it back (with the progress);
+     * finishing, or leaving with Esc -> Yes, clears the mark - and writes router.json, which is
+     * what tells the next start that this is no longer a fresh install */
+    const setupRouter = (next: RouterConfig) => setRouter({ ...next, setupPending: true });
+    const done = () => {
+      if (setRouter({ ...loadRouter(), setupPending: undefined })) {
+        setStatus({ ok: true, text: "✓ Setup done - everything is in the menu below; restart Claude Code to apply" });
+        home();
+      }
+    };
+    body = (
+      <WelcomeScreen
+        resumeMode={!router.providers.length ? "router" : router.claudePassthrough ? "mixed" : "router"}
+        checkMixed={() => {
+          // macOS keeps the login in the Keychain, out of claudeLogin()'s reach: do not block there
+          if (process.platform === "darwin" || claudeLogin()) return true;
+          notify(false, "No Claude subscription login found - run `claude`, sign in with Pro/Max, then pick Claude + Router again");
+          return false;
+        }}
+        models={picker.options.length}
+        renderRouter={(entry, nav, mixed) => (
+          <RouterScreen
+            router={router}
+            setRouter={setupRouter}
+            cfg={cfg}
+            commit={commit}
+            notify={notify}
+            onBack={nav.onBack}
+            entry={entry}
+            onNext={nav.onNext}
+            onEscape={nav.onEscape}
+            passthrough={mixed}
+          />
+        )}
+        renderPicker={(onBack) => pickerScreen(setupRouter, onBack)}
+        renderSettings={(nav) => (
+          <Settings {...settingsProps} onBack={nav.onBack} setup={{ onFinish: nav.onFinish, onEscape: nav.onEscape }} />
+        )}
+        onDone={done}
+      />
+    );
+  } else 
+if (screen.name === "main") {
+    const mainItems: MenuItem[] = [
+      {
+        label: "⇄ Router",
+        value: router.enabled
+          ? `● on · ${activeOf(router)?.name ?? "no provider"}`
+          : "off",
+        onSelect: () => go({ name: "router" }),
+      },
+      { label: "⇉ Connection", value: router.enabled ? "via Router" : current.name, onSelect: () => go({ name: "providers" }) },
+      { label: "≅ Models (/models)", value: `${picker.options.length} items`, onSelect: () => go({ name: "picker" }) },
+      { label: "⚙ Settings (for claude)", onSelect: () => go({ name: "settings" }) },
+      {
+        label: "✚ Extra (plugins)",
+        value: probe
+          ? probe.ok
+            ? `${probe.plugins.filter((p) => p.installed && p.enabled).length}/${probe.plugins.length} on`
+            : "no claude CLI"
+          : "…",
+        onSelect: () => go({ name: "extra" }),
+      },
+      { label: "≡ Changelog", badge: "(NEW)", onSelect: () => go({ name: "changelog" }) },
+      {
+        label: router.ui.configRow ? "Show current config" : "♥ Credits",
+        onSelect: () => go({ name: router.ui.configRow ? "view" : "credits" }),
+        onLeft: flipLastRow,
+        onRight: flipLastRow,
+      },
+    ];
+    const switchRow = mainItems.length - 1; // Credits / Show current config: the row ←/→ flip
+    if (update)
+      mainItems.push({
+        label: `⭳ Update to ${update.tag}`,
+        value: <Text dimColor>{KIND_LABEL[installKind()]}</Text>,
+        onSelect: () => go({ name: "update", info: update }),
+      });
+    /* on the last row → no longer just opens it: ←/→ flip Credits / Show current config, and the controls say so
+     * (only while the cursor is there) */
+    const onSwitchRow = mainRow === switchRow;
+    const hint = onSwitchRow ? "↑↓ select · Enter open · ←/→ switch · Ctrl+C quit" : mainHint;
+    const mainChrome = chromeFor({ rows, columns, head: chrome, hint });
     body = (
       <>
-        <Menu
-          cursorKey="main"
-          reserved={mainChrome.reserved}
-          items={[
-            {
-              label: "⇄ Router",
-              value: router.enabled
-                ? `● on · ${activeOf(router)?.name ?? "no provider"}`
-                : "off",
-              onSelect: () => go({ name: "router" }),
-            },
-            { label: "⇉ Connection", value: router.enabled ? "via Router" : current.name, onSelect: () => go({ name: "providers" }) },
-            { label: "≅ Models (/models)", value: `${picker.options.length} items`, onSelect: () => go({ name: "picker" }) },
-            { label: "⚙ Settings (for claude)", onSelect: () => go({ name: "settings" }) },
-            {
-              label: "✚ Extra (plugins)",
-              value: probe
-                ? probe.ok
-                  ? `${probe.plugins.filter((p) => p.installed && p.enabled).length}/${probe.plugins.length} on`
-                  : "no claude CLI"
-                : "…",
-              onSelect: () => go({ name: "extra" }),
-            },
-            { label: "≡ Changelog", badge: "(NEW)", onSelect: () => go({ name: "changelog" }) },
-            { label: "Show current config", onSelect: () => go({ name: "view" }) },
-          ]}
-        />
-        {mainChrome.showHint ? <Hint>{mainHint}</Hint> : null}
+        <Menu cursorKey="main" reserved={mainChrome.reserved} onCursor={setMainRow} items={mainItems} />
+        {mainChrome.showHint ? <Hint>{hint}</Hint> : null}
       </>
     );
   } else if (screen.name === "providers") {
@@ -466,21 +581,7 @@ export function App({ initial, routerInitial }: { initial: Json; routerInitial?:
       />
     );
   } else if (screen.name === "picker") {
-    body = (
-      <PickerScreen
-        options={picker.options}
-        replace={picker.replace}
-        importable={importable}
-        restricted={Array.isArray(cfg.availableModels)}
-        router={router}
-        setRouter={setRouter}
-        bind={router.enabled}
-        currentName={current.name}
-        save={(options, replace, msg) => commit(writePicker(cfg, options, replace), msg)}
-        notify={(ok, text) => setStatus({ ok, text: `${ok ? "✓" : "✗"} ${text}` })}
-        onBack={home}
-      />
-    );
+    body = pickerScreen(setRouter, home);
   } else if (screen.name === "router") {
     body = (
       <RouterScreen
@@ -493,26 +594,7 @@ export function App({ initial, routerInitial }: { initial: Json; routerInitial?:
       />
     );
   } else if (screen.name === "settings") {
-    body = (
-      <Settings
-        env={env}
-        apply={applyEnv}
-        router={router}
-        mode={mode}
-        autoModeOff={autoModeDisabled(cfg)}
-        onMode={cycleDefaultMode}
-        onAutoMode={toggleAutoMode}
-        onMaxContext={setMaxContext}
-        onHideLogin={toggleHideLogin}
-        attrOff={isAttributionOff(cfg)}
-        onAttribution={toggleAttribution}
-        onSuffix1m={toggleSuffix1m}
-        onTimezone={toggleTimezone}
-        diffSyntax={cfg.syntaxHighlightingDisabled !== true}
-        onDiffSyntax={toggleDiffSyntax}
-        onBack={home}
-      />
-    );
+    body = <Settings {...settingsProps} onBack={home} />;
   } else if (screen.name === "extra") {
     body = probe ? (
       <ExtraScreen
@@ -540,6 +622,16 @@ export function App({ initial, routerInitial }: { initial: Json; routerInitial?:
     );
   } else if (screen.name === "changelog") {
     body = <ChangelogScreen onBack={home} />;
+  } else if (screen.name === "update") {
+    body = (
+      <UpdateScreen
+        info={screen.info}
+        kind={installKind()}
+        router={router}
+        onUpdated={() => setNewer(null)}
+        onBack={home}
+      />
+    );
   } else if (screen.name === "toolsdeny") {
     body = <ToolsDenyScreen cfg={cfg} commit={commit} onBack={() => go({ name: "providers" })} />;
   } else if (screen.name === "tools") {
@@ -551,13 +643,21 @@ export function App({ initial, routerInitial }: { initial: Json; routerInitial?:
         onBack={() => go({ name: "settings" })}
       />
     );
+  } else if (screen.name === "credits") {
+    body = null; // drawn on the whole terminal below, outside the app frame
   } else {
     body = <ViewScreen cfg={cfg} onBack={home} />;
   }
 
+  // the credits own the whole terminal: no title, config path or status line around them
+  if (screen.name === "credits") return <Credits onClose={home} />;
+
   return (
     <Box flexDirection="column" paddingX={1}>
-      <Text bold>Claude Code Configurator · v{APP_VERSION}</Text>
+      <Text bold wrap="truncate-end">
+        Claude Code Configurator · v{APP_VERSION}
+        {update && screen.name === "main" ? ` · ↑ ${update.tag} available` : ""}
+      </Text>
       <Text dimColor wrap="truncate-start">
         {CONFIG_PATH}
       </Text>

@@ -20,7 +20,7 @@ export const CONFIG_PATH =
     ? resolve(argv[fileIdx + 1]!.replace(/^~/, homedir()))
     : join(homedir(), ".claude", "settings.json");
 
-export const APP_VERSION = "0.5.0"; // keep in sync with package.json version
+export const APP_VERSION = "0.5.1"; // keep in sync with package.json version
 
 /* The key as settings.json keeps it: our own apiKeyHelper is "echo <token>" - a helper of
  * any other shape is the user's own command and ccfg never rewrites or deletes it. */
@@ -32,6 +32,15 @@ export const ourApiKeyHelperToken = (cfg: Json) =>
 /* The changelog (shown full-screen from the main menu). Newest first. */
 export const CHANGELOG: { ver: string; notes: string[] }[] = [
   {
+    ver: "0.5.1",
+    notes: [
+      "Credits (NEW): the last main-menu row opens full-screen credits (replaces the old hidden Made-by key sequence); ←/→ switch it to Show current config and ccfg remembers the choice",
+      "README: Support the project (donation addresses) and the credits animation",
+      "Support for Claude Code v2.1.335+",
+      "Update check (NEW): a newer GitHub release shows in the main menu title and as the last row (⭳ Update); the update runs the way ccfg was installed (GitHub script or npm). Settings -> TUI -> Ignore update turns it off",
+    ],
+  },
+  {
     ver: "0.5.0",
     notes: [
       "Version jumped 0.3.34 -> 0.5.0: 0.3.35 and 0.4.x never shipped alone",
@@ -42,11 +51,13 @@ export const CHANGELOG: { ver: string; notes: string[] }[] = [
       "Claude via subscription (NEW): Claude models go to Anthropic on your own login, untouched, while provider rows still use the router; settings.json carries only the x-ccfg-token header, no key",
       "Auth: one key path now (apiKeyHelper, not env), so Claude Code's \"both keys set\" warning is gone",
       "Router scales the usage meter to the model's real context window (200k, or 1M for a [1m] row): hot reload, no restart",
+      "Settings -> TUI (NEW): switch off badges and notes, hide Claude Desktop Router from the Router menu",
       "Claude Tools Hooker (renamed from Enable): risky tools carry their own warning; system-prompt logging lives here now",
       "Settings: Disable Claude attribution (drops the Co-Authored-By line, the PR footer and the session URL); GrowthBook and feedback-survey flags under Privacy",
       "Model lists: every provider is asked at once, refused providers stay listed with a custom-ID row",
       "Dropped CLAUDE_CODE_MAX_CONTEXT_TOKENS and CLAUDE_CODE_DISABLE_1M_CONTEXT (ccfg clears them)",
-      "Support for Claude Code v2.1.318; README: install (npm) and developer sections",
+      "Auto-compact fixes: statusline no longer draws a fill past the window (the router's estimate factor could not go below 0.2, so an estimate read ~50% over the provider's figure and the line jumped 294k -> 194k -> 294k), and it reseeds right after a compaction; auto-continue counts its cap per run without a tool call and ignores the compaction fork's steps",
+      "Support for Claude Code v2.1.332+; README: install (npm) and developer sections",
     ],
   },
   {

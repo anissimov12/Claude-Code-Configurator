@@ -7,6 +7,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Box, Spacer, Text, useInput } from "ink";
 import { Shine } from "./badge";
+import { uiPrefs } from "./prefs";
 import { clampIndex, stickyCursor, useTerminal } from "./terminal";
 
 export interface MenuItem {
@@ -31,9 +32,12 @@ export function Menu({
   reserved = 6,
   maxRows,
   onCursor,
+  onEscape,
 }: {
   items: MenuItem[];
   onBack?: () => void;
+  /** Esc only (← keeps onBack): the Welcome setup asks before leaving, ← walks a step back */
+  onEscape?: () => void;
   isActive?: boolean;
   cursorKey?: string;
   reserved?: number;
@@ -92,7 +96,8 @@ export function Menu({
   useInput(
     (input, key) => {
       if (!len) {
-        if (key.escape || key.leftArrow) onBack?.();
+        if (key.escape) (onEscape ?? onBack)?.();
+        else if (key.leftArrow) onBack?.();
         return;
       }
       const it = items[sel[cursor] ?? 0];
@@ -105,7 +110,7 @@ export function Menu({
       else if (key.return) it?.onSelect();
       else if (key.rightArrow) (it?.onRight ?? it?.onSelect)?.();
       else if (key.leftArrow) (it?.onLeft ?? onBack)?.();
-      else if (key.escape) onBack?.();
+      else if (key.escape) (onEscape ?? onBack)?.();
     },
     { isActive },
   );
@@ -134,13 +139,14 @@ export function Menu({
             <Text bold={on} color={muted}>
               {on ? "❯ " : "  "}
             </Text>
-            <Box width={labelWidth}>
+            {/* the fixed width only lines values up: a row without one keeps a long badge whole */}
+            <Box width={it.value === undefined ? undefined : labelWidth}>
               <Text bold={on} color={muted} wrap="truncate-end">
                 {it.flag !== undefined ? `${it.flag ? "[x]" : "[ ]"} ` : ""}
                 {it.label}
-                {it.badge ? ` ` : ""}
+                {it.badge && !uiPrefs.disableBadges ? ` ` : ""}
               </Text>
-              {it.badge ? <Shine text={it.badge} /> : null}
+              {it.badge && !uiPrefs.disableBadges ? <Shine text={it.badge} /> : null}
             </Box>
             {it.value !== undefined && (
               <Text color={muted} wrap="truncate-end">

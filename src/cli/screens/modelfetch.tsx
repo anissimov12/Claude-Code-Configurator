@@ -228,6 +228,7 @@ export function ModelFetchScreen({
 
   useInput(
     (input, key) => {
+      if (probing) return; // keys are ignored while the context is read, but the hook stays active (see below)
       const plain = !key.meta && !key.ctrl;
       if (plain && input === "k") move(-1);
       else if (plain && input === "j") move(1);
@@ -245,11 +246,16 @@ export function ModelFetchScreen({
       else if (key.backspace && q) setFieldReset({ q: q.slice(0, -1), caret: q.length - 1 });
       else if (key.escape) onBack();
     },
-    { isActive: !search && !probing },
+    /* NOT gated on `probing`: with both hooks inactive Ink drops raw mode and unrefs stdin for
+     * the length of the probe, then flips it back on when the editor mounts. That off/on flip
+     * wedged the Windows console under Bun (frozen terminal, Ctrl+C dead) on the way into the
+     * "New model" form. Keeping one hook active holds raw mode steady; the handler ignores keys. */
+    { isActive: !search },
   );
 
   useInput(
     (input, key) => {
+      if (probing) return;
       const plain = !key.meta && !key.ctrl;
       if (key.tab || key.upArrow || key.downArrow || key.return) return void setSearch(false);
       if (key.escape) {
@@ -319,7 +325,7 @@ export function ModelFetchScreen({
         }));
       }
     },
-    { isActive: search && !probing },
+    { isActive: search },
   );
 
   const caretRef = useRef<any>(null);

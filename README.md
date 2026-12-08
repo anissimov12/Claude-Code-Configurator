@@ -2,12 +2,14 @@
 
 # Claude Code Configurator (`ccfg`)
 
-**Claude Code Configurator** - a small terminal app: Claude Code `settings.json` (custom `/models` list, disable all telemetry, error reporting, auto-updater, etc), context scale factor, router, claude tools hooking, claude tools disable, hooking default tool WebSearch on custom provider, etc...
+<img src="assets/credits.gif" alt="ccfg credits screen" />
 
 [![Language](https://img.shields.io/badge/Language-TypeScript%205.x-white?style=flat-square&labelColor=black&color=white&logo=typescript&logoColor=white)]()
 [![Built with](https://img.shields.io/badge/Built%20with-Ink%20%2B%20React-white?style=flat-square&labelColor=black&color=white)]()
 [![Proxy](https://img.shields.io/badge/Proxy-Local%20only%20(127.0.0.1)-white?style=flat-square&labelColor=black&color=white)]()
 [![License](https://img.shields.io/badge/License-PolyForm%20Noncommercial%201.0.0-white?style=flat-square&labelColor=black&color=white)](LICENSE.txt)
+
+**Claude Code Configurator** - a small terminal app: Claude Code `settings.json` (custom `/models` list, disable all telemetry, error reporting, auto-updater, etc), context scale factor, router, claude tools hooking, claude tools disable, hooking default tool WebSearch on custom provider, etc...
 
 ## Features
 
@@ -65,17 +67,17 @@ Extra plugins are built for the **Claude Code CLI (terminal)**, where both work 
 
 Downloads the binary for your OS/CPU and the plugins from the **latest GitHub release**, checks the SHA-256 and puts them in `~/.ccfg` (`%USERPROFILE%\.ccfg` on Windows), adding `bin` to your PATH. Re-run it to update.
 
+### Linux & MacOS
 ```bash
-# Linux, macOS
 curl -fsSL https://raw.githubusercontent.com/anissimov12/Claude-Code-Configurator/master/scripts/install.sh | sh
 ```
 
+### Windows 10/11
 ```powershell
-# Windows (PowerShell 5.1+)
 irm https://raw.githubusercontent.com/anissimov12/Claude-Code-Configurator/master/scripts/install.ps1 | iex
 ```
 
-Builds: Linux x64 / arm64 (glibc and musl), macOS x64 / arm64, Windows x64 / arm64, plus `-baseline` x64 builds for CPUs without AVX2 (picked automatically where the CPU can be asked). Options are environment variables: `CCFG_VERSION` (a release instead of the latest), `CCFG_HOME` (install folder), `CCFG_BASELINE=1`, `CCFG_NO_MODIFY_PATH=1`, `CCFG_BASE_URL` (a mirror). To uninstall, delete the install folder and the PATH line.
+Builds: Linux x64 / arm64 (glibc and musl), macOS x64 / arm64, Windows x64 / arm64, plus `-baseline` x64 builds for CPUs without AVX2 (picked automatically where the CPU can be asked). Options are environment variables: `CCFG_VERSION` (a release instead of the latest), `CCFG_HOME` (install folder), `CCFG_BASELINE=1`, `CCFG_NO_MODIFY_PATH=1`, `CCFG_KEEP_NPM=1`, `CCFG_BASE_URL` (a mirror). On Windows the installer also removes an existing npm install of ccfg (`npm uninstall -g @myryafka/claude-config`, its shims, and a router still running from it) so the old command cannot shadow the new one; `CCFG_KEEP_NPM=1` skips that. To uninstall, delete the install folder and the PATH line.
 
 Releases are built by `.github/workflows/release.yml` when a `vX.Y.Z` tag is pushed (the tag must equal `version` in `package.json` and `APP_VERSION` in `src/config.ts`).
 
@@ -129,9 +131,21 @@ npm run dev             # start with node.js
 
 ## [Compatibility](claude.req.version)
 
-Tested against Claude Code **v2.1.242 - v2.1.318**
+Tested against Claude Code **v2.1.242 - v2.1.335+** (tested on v2.1.335)
 
-> Remark: this project has stay in Beta, and for now it will remain closed; it might open soon.
+---
+
+## Support the project
+
+ccfg is free and developed in spare time. If it saves you time, you can support the author:
+
+| Coin | Address |
+| --- | --- |
+| ETH | `0x5a3C1f348A5b03D1230DdD3099b6F26520dCdF97` |
+| BTC | `bc1qsgsu9sszk46gxj7xek7eujcluahkfu3ryn8jl6` |
+| TRON | `THX1seqksC8h3He3PE2c2BadZ9XkumFatx` |
+
+Double-check an address before sending - crypto transfers cannot be reversed.
 
 ---
 

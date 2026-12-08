@@ -1,6 +1,6 @@
 {
   "name": "@myryafka/claude-config",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "Terminal configurator for Claude Code: provider presets, /model management, env settings, and a local Anthropic-to-OpenAI router with WebSearch hook and tools filter",
   "type": "module",
   "license": "PolyForm-Noncommercial-1.0.0",
@@ -8,17 +8,17 @@
     "ccfg": "bin/ccfg.exe"
   },
   "files": [
-    "bin",
+    "bin/ccfg.exe",
     "plugins",
     "LICENSE.txt",
-    "DOCS.txt",
+    "DOCS.md",
     "claude.req.version",
     "README.md"
   ],
   "scripts": {
     "start": "bun run src/core.tsx",
     "dev": "node --import tsx src/core.tsx",
-    "build": "bun build --compile src/core.tsx --outfile bin/ccfg"
+    "build": "bun scripts/build.ts"
   },
   "devDependencies": {
     "@types/bun": "latest",

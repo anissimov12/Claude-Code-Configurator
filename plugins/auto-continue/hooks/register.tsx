@@ -19,9 +19,14 @@ const PROMPT =
 // after it do not hide it.
 const DONE = /(?:^|[\s`"'(.,)])[-_]IM_END-[\s`"'.,)]*$/i
 
-// One runaway prompt sends at most this many continuations, then the agent's
-// natural stop stands — the check keeps running for the next prompt.
+// The agent's natural stop stands after this many continuations IN A ROW without a tool call between
+// them (a model that only answers "continue" with more text is not getting anywhere) - the check keeps
+// running for the next prompt. A tool call is progress and renews the count: a long autonomous run (an
+// hour of edits, compactions in between) used to hit a flat per-prompt cap of 30 and be left stopped
+// mid-task with no -IM_END-.
 const CAP = 30
+// The absolute bound on one prompt, progress or not - the guard against a loop that calls tools forever.
+const TOTAL_CAP = 300
 
 // The engine rule: a gating hook rides on(...).catch(handler); the handler runs when the hook
 // throws, misreturns or overruns, with a replay-safe next. Failure here fails open: the stop
@@ -113,15 +118,18 @@ const HELP =
   'auto-continue: on every generation end it checks the agent\'s last answer. Ends with -IM_END- → ' +
   'the task is done, the agent stops; without it the agent is sent back to finish the task, and the ' +
   'check repeats at each next generation end. · /autocontinue on|off|toggle · cap ' +
-  CAP + ' continuations per prompt, renewed by the person\'s prompts only (a re-prompt, a task ' +
+  CAP + ' continuations in a row without a tool call (a tool call renews the count), ' + TOTAL_CAP + ' per prompt, ' +
+  'renewed by the person\'s prompts only (a re-prompt, a task ' +
   'notification, a scheduled wake pass the stop by) · each check draws its own chat row (a ring of ' + RING +
   ': the current prompt\'s checks, cleared by your next prompt) and a compact status line while it runs · the continuation streams ' +
   'no thought text to the chat — its "Thought for Ns" row shows duration only, its text stays in the stored block (ctrl+o) · ' +
   'the closing -IM_END- never shows in a drawn reply (ctrl+o keeps it, as with the meta rows) · ' +
   'state: ~/.claude-config/autocontinue.json'
 
-// continuations sent for the prompt in flight; reset at every prompt.submit
+// continuations sent in a row (a main-loop tool call resets it) and in all for the prompt in flight;
+// both reset at every prompt.submit
 let sent = 0
+let total = 0
 
 // The step that answers a {block} (the continuation) streams its thinking pieces - what the person
 // sees live of them is the "Thought for Ns" row. Dropping the pieces at the stream (between the
@@ -197,6 +205,7 @@ export const register: Register = (on) => {
   on('prompt.submit', async ($, e, next) => {
     if (!e.command && e.isMeta !== true) {
       sent = 0
+      total = 0
       dropThinking = false // a fresh submission ends any continuation stream's claim
       // The new prompt starts a clean chat: the ring rewinds (its checks answer from
       // check-0) and the last prompt's verdict rows clear - the placed rows cannot be
@@ -239,13 +248,16 @@ export const register: Register = (on) => {
       label = "done"
       block = undefined
       sent = 0
-    } else if (sent >= CAP) {
+      total = 0
+    } else if (sent >= CAP || total >= TOTAL_CAP) {
       // the cap ends this prompt's continuations
       label = "cap"
       block = undefined
       sent = 0
+      total = 0
     } else {
       sent++
+      total++
     }
     if (placed) {
       try {
@@ -262,7 +274,10 @@ export const register: Register = (on) => {
   // bracket of the dropped block stands, so a live surface draws it duration only. Every other
   // step passes untouched; the flag closes at the step's stop.
   on('turn.step', async function* ($, e, next) {
-    if (!dropThinking) {
+    // A step of another loop - the engine's own fork that summarizes a compaction, a subagent - is not the
+    // continuation this flag waits for: its stop chunk used to clear the flag (the continuation's thought
+    // text then reached the chat), and its thinking was dropped for nothing.
+    if (!dropThinking || e.agentId !== undefined) {
       yield* next(e)
       return
     }
@@ -271,6 +286,13 @@ export const register: Register = (on) => {
       yield c
       if (c.kind === 'stop') dropThinking = false
     }
+  })
+
+  // A main-loop tool call is progress: the in-a-row count starts over (a subagent's own calls are its own).
+  on('tool.call', async ($, e, next) => {
+    const r = await next(e)
+    if (e.agentId === undefined) sent = 0
+    return r
   })
 
   // The verdict rows: drawn for this plugin's own ring slots, passed for anyone else's.

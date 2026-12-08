@@ -3,13 +3,14 @@
 .      github.com/anissimov12       */
 
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
-import { CFG_FILE, DEFAULT_PORT, ROUTER_DIR } from "./paths";
+import { CFG_FILE, DEFAULT_PORT, PROBED_FILE, ROUTER_DIR, SEEN_PROMPT_FILE } from "./paths";
 import { log } from "./logging";
 import { rand, str } from "./util";
 import type {
   AnyObj,
   DesktopAlias,
   ModelSampling,
+  ModelThinking,
   RouterConfig,
   RouterProvider,
   SystemPromptConfig,
@@ -17,6 +18,7 @@ import type {
 import { parseWebSearch } from "../websearch";
 import { isServerSearchTool } from "../tools/parse";
 import { makeDesktopId } from "../network/desktop";
+import { normalizeLadder, parseParamPath } from "../convert/effort";
 
 export const routerUrl = (c: Pick<RouterConfig, "port">) => `http://127.0.0.1:${c.port}`;
 
@@ -60,6 +62,33 @@ export function parseSampling(x: unknown): Record<string, ModelSampling> | undef
       if (Number.isFinite(n)) s[key] = String(n);
     }
     if (Object.keys(s).length) out[name] = s;
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
+/** per-model reasoning ladders: free text, lowest rung first; an empty one is dropped */
+export function parseEfforts(x: unknown): Record<string, string> | undefined {
+  if (!x || typeof x !== "object") return undefined;
+  const out: Record<string, string> = {};
+  for (const [name, v] of Object.entries(x as AnyObj)) {
+    const ladder = normalizeLadder(typeof v === "string" ? v : "");
+    if (name && ladder) out[name] = ladder;
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
+/** per-model thinking-block limit: a valid parameter path and/or a positive whole number of tokens */
+export function parseThinking(x: unknown): Record<string, ModelThinking> | undefined {
+  if (!x || typeof x !== "object") return undefined;
+  const out: Record<string, ModelThinking> = {};
+  for (const [name, row] of Object.entries(x as AnyObj)) {
+    if (!name || !row || typeof row !== "object") continue;
+    const param = parseParamPath(str((row as AnyObj).param));
+    const n = Number(str((row as AnyObj).budget).trim());
+    const t: ModelThinking = {};
+    if (param) t.param = param;
+    if (Number.isFinite(n) && n >= 1) t.budget = String(Math.floor(n));
+    if (Object.keys(t).length) out[name] = t;
   }
   return Object.keys(out).length ? out : undefined;
 }
@@ -145,8 +174,49 @@ function readRouterJson(): AnyObj {
   return {};
 }
 
+/* MARK: what the router learns (kept out of router.json, see paths.ts)
+*/
+
+function atomicWrite(file: string, text: string) {
+  mkdirSync(ROUTER_DIR, { recursive: true });
+  writeFileSync(file + ".tmp", text);
+  renameSync(file + ".tmp", file);
+}
+
+/** the system prompt Claude Code last sent ("" = none recorded yet) */
+export function readSeenPrompt(): string {
+  try {
+    return readFileSync(SEEN_PROMPT_FILE, "utf8");
+  } catch {
+    return "";
+  }
+}
+
+export function writeSeenPrompt(text: string) {
+  atomicWrite(SEEN_PROMPT_FILE, text);
+}
+
+/** provider id -> model -> the window that provider reported */
+export function readProbed(): Record<string, Record<string, string>> {
+  const out: Record<string, Record<string, string>> = {};
+  try {
+    const j = JSON.parse(readFileSync(PROBED_FILE, "utf8"));
+    if (j && typeof j === "object")
+      for (const [id, rows] of Object.entries(j as AnyObj)) {
+        const x = parseContexts(rows);
+        if (id && Object.keys(x).length) out[id] = x;
+      }
+  } catch {}
+  return out;
+}
+
+export function writeProbed(all: Record<string, Record<string, string>>) {
+  atomicWrite(PROBED_FILE, JSON.stringify(all, null, 2) + "\n");
+}
+
 export function loadRouter(): RouterConfig {
   const raw = readRouterJson();
+  const probedFile = readProbed();
   const providers: RouterProvider[] = (Array.isArray(raw.providers) ? raw.providers : [])
     .filter((p: any) => p && typeof p.id === "string" && p.id)
     .map((p: any) => ({
@@ -164,10 +234,13 @@ export function loadRouter(): RouterConfig {
       },
       contexts: parseContexts(p.contexts),
       probed: (() => {
-        const x = parseContexts(p.probed);
+        // the file wins; a router.json of an older version still carries them (migrated on the next save)
+        const x = probedFile[p.id] ?? parseContexts(p.probed);
         return Object.keys(x).length ? x : undefined;
       })(),
       sampling: parseSampling(p.sampling),
+      efforts: parseEfforts(p.efforts),
+      thinking: parseThinking(p.thinking),
     }));
   const port = Number(raw.port);
   return {
@@ -186,6 +259,7 @@ export function loadRouter(): RouterConfig {
         : undefined,
     hideLogin: raw.hideLogin === true,
     autostart: typeof raw.autostart === "boolean" ? raw.autostart : undefined,
+    tray: raw.tray !== false,
     suffix1m: raw.suffix1m === true,
     logSystemPrompts: raw.logSystemPrompts === true, // on by default
     disabledTools: parseNames(raw.disabledTools).filter((n) => !isServerSearchTool(n)),
@@ -193,10 +267,20 @@ export function loadRouter(): RouterConfig {
     webSearch: parseWebSearch(raw.webSearch),
     desktop: parseDesktop(raw.desktop),
     systemPrompt: parseSystemPrompt(raw.systemPrompt),
+    effortRouting: raw.effortRouting === true,
+    ui: {
+      disableBadges: raw.ui?.disableBadges === true,
+      disableNotes: raw.ui?.disableNotes === true,
+      hideDesktop: raw.ui?.hideDesktop === true,
+      ignoreUpdate: raw.ui?.ignoreUpdate === true,
+      configRow: raw.ui?.configRow === true,
+    },
     lastSeenSystemPrompt:
-      typeof raw.lastSeenSystemPrompt === "string" && raw.lastSeenSystemPrompt
-        ? raw.lastSeenSystemPrompt
-        : undefined,
+      readSeenPrompt() ||
+      (typeof raw.lastSeenSystemPrompt === "string" && raw.lastSeenSystemPrompt
+        ? raw.lastSeenSystemPrompt // an older router.json: migrated on the next save
+        : undefined),
+    setupPending: raw.setupPending === true ? true : undefined,
     providers,
     backup: raw.backup && typeof raw.backup === "object" ? raw.backup : undefined,
     backupHelper:
@@ -206,9 +290,20 @@ export function loadRouter(): RouterConfig {
 
 export function saveRouter(cfg: RouterConfig) {
   mkdirSync(ROUTER_DIR, { recursive: true });
+  /* the learned data does not go into router.json (a snapshot saved from the configurator must
+   * not overwrite what the router learned since). An older file that still had it gets it moved
+   * out once: only when the new file does not exist yet, so a snapshot never beats the router's copy */
+  if (cfg.lastSeenSystemPrompt && !existsSync(SEEN_PROMPT_FILE)) writeSeenPrompt(cfg.lastSeenSystemPrompt);
+  if (!existsSync(PROBED_FILE)) {
+    const all: Record<string, Record<string, string>> = {};
+    for (const p of cfg.providers) if (p.probed && Object.keys(p.probed).length) all[p.id] = p.probed;
+    if (Object.keys(all).length) writeProbed(all);
+  }
+  const { lastSeenSystemPrompt: _seen, ...rest } = cfg;
+  const out = { ...rest, providers: cfg.providers.map(({ probed: _probed, ...p }) => p) };
   if (existsSync(CFG_FILE)) copyFileSync(CFG_FILE, CFG_FILE + ".bak");
   const tmp = CFG_FILE + ".tmp";
-  writeFileSync(tmp, JSON.stringify(cfg, null, 2) + "\n", { mode: 0o600 }); // holds API keys
+  writeFileSync(tmp, JSON.stringify(out, null, 2) + "\n", { mode: 0o600 }); // holds API keys
   renameSync(tmp, CFG_FILE);
 }
 
