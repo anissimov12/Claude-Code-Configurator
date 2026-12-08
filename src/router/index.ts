@@ -9,6 +9,7 @@ export * from "./system/util";
 export * from "./system/config";
 export * from "./system/logging";
 export * from "./system/process";
+export * from "./system/tray";
 export * from "./tools/types";
 export * from "./tools/known";
 export * from "./tools/parse";

@@ -8,17 +8,17 @@
     "ccfg": "bin/ccfg.exe"
   },
   "files": [
-    "bin",
+    "bin/ccfg.exe",
     "plugins",
     "LICENSE.txt",
-    "DOCS.txt",
+    "DOCS.md",
     "claude.req.version",
     "README.md"
   ],
   "scripts": {
     "start": "bun run src/core.tsx",
     "dev": "node --import tsx src/core.tsx",
-    "build": "bun build --compile src/core.tsx --outfile bin/ccfg"
+    "build": "bun scripts/build.ts"
   },
   "devDependencies": {
     "@types/bun": "latest",

@@ -5,7 +5,7 @@
 /* src/router/systemprompt.ts (the System Prompt hook: replacing Claude Code's system prompt) */
 
 import { createHash } from "node:crypto";
-import { loadRouter, saveRouter } from "./system/config";
+import { readSeenPrompt, writeSeenPrompt } from "./system/config";
 import { systemText } from "./convert/request";
 import type { AnyObj, RouterConfig, SystemPromptConfig } from "./system/types";
 
@@ -39,19 +39,23 @@ export function applySystemPrompt(
   };
 }
 
+/* the hash of what is stored in last-system-prompt.txt ("" = not read yet): the router is the only
+ * writer, so after the first read a stable prompt costs one sha1 and no file access at all */
+let storedSha: string | null = null;
+
 /**
- * Persist what Claude Code actually sent (before any replacement) into router.json, so
- * "Edit System Prompt" can start from the live prompt. Writes only when the text differs
- * from what is already stored, so a stable prompt costs nothing after the first request.
+ * Persist what Claude Code actually sent (before any replacement) into last-system-prompt.txt, so
+ * "Edit System Prompt" can start from the live prompt. Writes only when the text differs from
+ * what is already stored. A file of its own, not router.json: that one holds the API keys and
+ * the configurator saves it whole, so a prompt recorded into it was lost on the next save.
  */
-export function recordSystemPrompt(cfg: RouterConfig, observed: string): void {
+export function recordSystemPrompt(observed: string): void {
   if (!observed) return;
   const want = sha1(observed);
-  if (sha1(cfg.lastSeenSystemPrompt ?? "") === want) return;
+  if (storedSha === null) storedSha = sha1(readSeenPrompt());
+  if (storedSha === want) return;
   try {
-    const fresh = loadRouter(); // re-read first: the file may have changed since this cfg was read
-    if (sha1(fresh.lastSeenSystemPrompt ?? "") === want) return; // someone else already stored it
-    fresh.lastSeenSystemPrompt = observed;
-    saveRouter(fresh);
+    writeSeenPrompt(observed);
+    storedSha = want;
   } catch {}
 }

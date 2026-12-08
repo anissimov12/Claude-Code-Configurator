@@ -87,6 +87,10 @@ Everything lives in `~/.claude-config/` (except `settings.json` itself, which st
 | `~/.claude-config/router.active` | id of the provider the **last chosen** `/model` model belongs to | Decides where background calls (e.g. haiku) go |
 | `~/.claude-config/autostart.vbs` | Hidden launcher for Windows autostart | UTF-16 LE + BOM so non-ASCII profile paths survive |
 | `~/.claude-config/autocontinue.json` | auto-continue's on/off state (the plugin's own file) | Survives plugin reinstalls — see §13 |
+| `~/.claude-config/update-check.json` | When ccfg last asked GitHub for a newer release and the newest tag it saw | A cache (6 h); off with `Settings → TUI → Ignore update` |
+| `~/.claude-config/last-system-prompt.txt` | The system prompt Claude Code last sent (the System Prompt editor starts from it) | Written by the router for the main thread only; not in `router.json`, so a configurator save cannot wipe it |
+| `~/.claude-config/probed.json` | Context windows the providers reported (provider id → model → tokens) | Written by the router; a manual window always wins |
+| `~/.claude-config/tray.ps1` | The Windows tray icon script | Rewritten each time the router starts it |
 | `~/.claude-config/tok-factors.json` | Learned per-model chars→tokens factors of the router's estimates | Written by the router as it learns |
 
 All writes are **atomic**: `.tmp` first, then rename. A `.bak` with the previous state stays next
@@ -109,7 +113,27 @@ project root when they are there — see §5.4.
 | `✚ Extra (plugins)` | ccfg's plugin marketplace: install, on/off, delete — see [§13](#13--extra-plugins) |
 | `≡ Changelog` | Version history (full-screen scroll) |
 | `♥ Credits` | The last row: full-screen credits with the author and the donation addresses (any key closes). `←`/`→` switch the row to `Show current config` and back; the choice is remembered in `router.json` (`ui.configRow`); a fresh install shows Credits |
+| `⭳ Update to vX.Y.Z` | Appears as the very last row only when a newer release exists — see [Updates](#updates) |
 | `Show current config` | Read-only view of `env` and `modelPicker` from `settings.json` (the same last row, after `←`/`→`) |
+
+### Updates
+
+On start ccfg asks GitHub Releases (one anonymous request, in the background, at most every 6 hours; it sends
+nothing about you) for the newest published release whose tag is exactly `vX.Y.Z` (drafts, pre-releases and
+other tag shapes are ignored) and compares it with its own version number by number (`0.5.10` is newer than
+`0.5.9`). Offline or rate-limited, it simply says nothing.
+
+When a newer release exists the title of the main menu reads `Claude Code Configurator · v0.5.1 · ↑ v0.5.2 available`
+and the last row becomes `⭳ Update to v0.5.2`. It opens a confirm screen; nothing runs before you choose
+`Update now`. What it does follows how ccfg was installed:
+
+| Installed with | Update |
+| --- | --- |
+| the **GitHub script** (`install.ps1` / `install.sh`, binary in `<home>/bin`) | downloads the installer of **that release** (a release asset, pinned to its tag) and runs it into the same folder; it verifies the checksums itself. A running Router keeps the old version until restarted |
+| **npm** (`@myryafka/claude-config`) | `npm install -g @myryafka/claude-config@X.Y.Z`. On Windows a running exe cannot be replaced, so the Router is stopped and the command runs in a new window after ccfg closes |
+| **source** / a build inside a repo checkout | nothing is replaced; the screen tells what to run (`git pull`, rebuild) |
+
+`Settings → TUI → Ignore update` switches the check, the title note and the row off.
 
 ### TUI navigation (same on every screen)
 
@@ -228,6 +252,16 @@ a flash). On Linux it writes an XDG autostart entry, `~/.config/autostart/claude
 state, re-installs when the choice comes back on). Changing the port re-writes the launcher so
 autostart starts the router on the new port.
 
+**`Tray icon` (Windows only)** — the router runs hidden, so on Windows it puts an icon in the
+notification area (on Windows 11 new icons start in the `^` overflow: drag it out to pin it).
+The menu is drawn dark and flat (a small C# renderer that PowerShell compiles at start; if that fails, the plain Windows menu appears and works the same).
+Double-click or **Open ccfg** opens the TUI in a new console, **Open router log** opens
+`router.log`, **Stop router** asks first and then stops the process. The icon is a hidden
+`powershell.exe` (`tray.ps1`, ~40 MB) that the router starts with itself; it leaves within a second
+of the router's process ending, and also when the row is switched off (it watches `router.json`).
+Stopping from the tray does not restore `settings.json` — use `Router` off for that. The icon is
+`ccfg.exe`'s own icon in a compiled build, `icon.ico` from a source checkout. Other OSes: no tray.
+
 ### 5.3 `Scale usage to context`
 
 See [§9](#9-scale-usage-and-context-window). In short: the router reports token counts
@@ -285,12 +319,21 @@ It applies **immediately** (hot reload), no Claude Code restart needed.
 
 ### 5.4a `Reasoning Effort` (NEW) — `/effort` onto the model's own ladder
 
-A provider model rarely has Claude's five effort levels, so you tell the router which ones it has, per
-model (`←/→` pick a ready list — `low, medium, high` / `minimal, low, medium, high` /
-`low, medium, xhigh` / all five — or `Enter` to type your own; each row shows what every Claude level
-will send), **lowest rung first** (`minimal,low,medium,high`; a `none`/`off` entry is not a rung). The
-level Claude Code asks for (`output_config.effort`) lands on it by rank and is sent upstream as
-`reasoning_effort`:
+A provider model rarely has Claude's five effort levels, so you tell the router what each level means for
+that model. `Enter` on a model opens two rows:
+
+- **Effort Settings** - the five Claude Code levels, **Low, Medium, High, xHigh, Max**, one field each:
+  type the value this model takes for it (`low`, `high`, `minimal`, ...). The same value may repeat
+  (`low, low, low, high, high`), ccfg does not restrict it. A blank level takes the one below it, so a single
+  value is enough for all five. All blank = nothing is sent.
+- **Advanced** - fine tuning, for those who need it: the value sent when thinking is off, and the
+  thinking-block limit (below).
+
+On the model list `←/→` still pick a ready list (`low, medium, high` / `minimal, low, medium, high` /
+`low, medium, xhigh` / all five); each row shows what every Claude level will send. The level Claude Code
+asks for (`output_config.effort`) is sent upstream as `reasoning_effort` with the value you typed for it.
+Internally the five values are stored as a ladder, lowest first, so an older, shorter ladder
+(`minimal,low,medium,high`) keeps working - the levels land on it by rank:
 
 | Claude Code | lands on |
 |---|---|
@@ -300,10 +343,27 @@ level Claude Code asks for (`output_config.effort`) lands on it by rank and is s
 | `xhigh` | three above |
 | `max` | the top rung |
 
-A short ladder runs out at its top (`low,high` → low, high, high, high, high). A model with no ladder,
+A short ladder runs out at its top (`low,high` → low, high, high, high, high). A model with no values,
 or a request with no effort in it, gets nothing added. Off by default; applies to the next request.
 The log line of a request shows what happened: `effort=high -> medium`, `effort=high (not sent)` (no
-ladder) or `effort=none in request` (Claude Code sent no effort for that model).
+values) or `effort=none in request` (Claude Code sent no effort for that model).
+
+**Thinking is off.** When Claude Code turns thinking off (`thinking: {type: "disabled"}`) no rung is sent -
+a rung would switch reasoning back on. If *Advanced → Value when thinking is off* is set (`none`, `off` or
+`disabled`) that value goes instead; the log shows `effort=thinking off -> none`.
+
+**Thinking-block limit** (*Advanced*). It has a
+*Thinking limit parameter* (the provider's own field name, e.g. `thinking_budget_tokens`, or a dotted
+path such as `reasoning.max_tokens` / `chat_template_kwargs.thinking_budget`) and an optional *limit in
+tokens*. The limit is the value you typed, else the `budget_tokens` Claude Code asked for
+(`thinking: {type: "enabled"}`); adaptive thinking carries no budget, so without a typed value nothing is
+sent. It is always kept under the output cap (`max_tokens`, after the provider's own cap) and never sent
+when thinking is off. `model`, `messages`, `stream`, `tools`, `max_tokens` and `reasoning_effort` cannot
+be used as the parameter. Both the ladder and the limit follow the Reasoning Effort Router switch; the log
+adds `think_budget=8000 (thinking_budget_tokens)`. Which field a provider reads is up to the provider -
+check its docs.
+
+Per-model rows here (ladder, limit) and in Model Settings are matched ignoring case and a `[1m]` suffix.
 
 ### 5.5 `Claude Tools Hooker` (BETA)
 
@@ -998,9 +1058,10 @@ understand why a model behaves differently than expected.
 
 - **Claude Code Desktop — BETA.** The app itself has bugs (especially Cowork). For agent-level
   Code work use Claude Code CLI or the VS Code / JetBrains extension.
-- **Thinking budget is not translated; effort only through the ladder.** The router passes no
-  `thinking` budget to the provider; `effort` goes upstream only via the per-model ladder of
-  `Router → Reasoning Effort`, and only when Claude Code sends an effort for that model.
+- **Thinking budget goes only where you name the parameter; effort only through the ladder.** The router
+  never forwards Anthropic's `thinking` object. The budget is sent as the provider's own field only when
+  you set one per model in `Router → Reasoning Effort`; `effort` goes upstream only via that model's
+  ladder, and only when Claude Code sends an effort for that model.
   `Max Effort` in Desktop currently only affects its own interface.
 - **The reasoning budget (`MAX_THINKING_TOKENS`)** acts on the Claude Code side, but
   `thinking.budget_tokens` itself is not carried into the OpenAI request.

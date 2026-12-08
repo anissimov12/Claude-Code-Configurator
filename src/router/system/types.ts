@@ -28,6 +28,15 @@ export interface ModelSampling {
   topK?: string;
 }
 
+/** the thinking-block limit of one model: which upstream parameter carries it and (optionally) a fixed value */
+export interface ModelThinking {
+  /** upstream body parameter, e.g. "thinking_budget_tokens" or a dotted path "reasoning.max_tokens";
+   *  empty = the budget is not sent */
+  param?: string;
+  /** tokens; empty = the budget Claude Code asked for (thinking.budget_tokens) */
+  budget?: string;
+}
+
 export interface RouterProvider {
   id: string; // used in "id,model"
   name: string;
@@ -44,6 +53,8 @@ export interface RouterProvider {
   /** reasoning ladder per model name, lowest first ("minimal,low,medium,high"): the targets of the
    *  Reasoning Effort Router (Router -> Reasoning Effort). No row = nothing is sent for that model. */
   efforts?: Record<string, string>;
+  /** thinking-block limit per model name (Router -> Reasoning Effort): sent while the Reasoning Effort Router is on */
+  thinking?: Record<string, ModelThinking>;
 }
 
 /** one fake model ID of the Claude Desktop mode: it stands for a real model of a provider */
@@ -110,6 +121,9 @@ export interface RouterConfig {
   /** Windows autostart choice as the user left it in the Autostart row (undefined = never decided);
    *  router on/off respects it, so toggling the router no longer overwrites the row's setting */
   autostart?: boolean;
+  /** Windows: the running router shows an icon in the notification area (tray). On unless turned off in
+   *  the Tray icon row; the router starts it with itself, the icon watches this value and goes away at once */
+  tray: boolean;
   /** (Beta) add [1m] to bound models in /model: Claude Code then shows the real window */
   suffix1m: boolean;
   /** write the full system prompt of every Claude Code request to system-prompts.log */

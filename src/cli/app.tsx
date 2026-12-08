@@ -59,6 +59,8 @@ import { chromeFor, ChromeContext, textRows, useTerminal } from "./ui/terminal";
 import { ProviderForm } from "./screens/provider";
 import { PickerScreen } from "./screens/picker";
 import { ChangelogScreen } from "./screens/changelog";
+import { KIND_LABEL, UpdateScreen } from "./screens/update";
+import { checkForUpdate, installKind, type UpdateInfo } from "./data/update";
 import { ExtraScreen } from "./screens/extra";
 import { StatuslineScreen } from "./screens/statusline";
 import { claudeLogin, hasSubscription } from "./data/subscription";
@@ -84,6 +86,7 @@ type Screen =
   | { name: "tools" }
   | { name: "toolsdeny" }
   | { name: "changelog" }
+  | { name: "update"; info: UpdateInfo }
   | { name: "view" }
   | { name: "credits" }
   | { name: "welcome" };
@@ -100,6 +103,18 @@ export function App({ initial, routerInitial }: { initial: Json; routerInitial?:
   const [mainRow, setMainRow] = useState(-1); // the main menu's cursor row (Menu reports it)
   setUiPrefs(router.ui); // the TUI switches (badges/notes/...) are read by every screen from one place
   const [probe, setProbe] = useState<Probe | null>(null);
+  /* a newer GitHub release than this build (checked in the background, at most every 6 h); "Ignore update" in
+   * Settings -> TUI turns the check and every sign of it off */
+  const [newer, setNewer] = useState<UpdateInfo | null>(null);
+  const update = router.ui.ignoreUpdate ? null : newer;
+  useEffect(() => {
+    if (router.ui.ignoreUpdate) return;
+    let alive = true;
+    void checkForUpdate().then((i) => alive && setNewer(i));
+    return () => {
+      alive = false;
+    };
+  }, [router.ui.ignoreUpdate]);
   /* `claude plugin ...` runs as a child process, asynchronously: the UI never waits for it.
    * A newer probe wins over an older one (probeSeq), and one mutation runs at a time (busyRef). */
   const probeSeq = useRef(0);
@@ -491,9 +506,16 @@ if (screen.name === "main") {
         onRight: flipLastRow,
       },
     ];
+    const switchRow = mainItems.length - 1; // Credits / Show current config: the row ←/→ flip
+    if (update)
+      mainItems.push({
+        label: `⭳ Update to ${update.tag}`,
+        value: <Text dimColor>{KIND_LABEL[installKind()]}</Text>,
+        onSelect: () => go({ name: "update", info: update }),
+      });
     /* on the last row → no longer just opens it: ←/→ flip Credits / Show current config, and the controls say so
      * (only while the cursor is there) */
-    const onSwitchRow = mainRow === mainItems.length - 1;
+    const onSwitchRow = mainRow === switchRow;
     const hint = onSwitchRow ? "↑↓ select · Enter open · ←/→ switch · Ctrl+C quit" : mainHint;
     const mainChrome = chromeFor({ rows, columns, head: chrome, hint });
     body = (
@@ -600,6 +622,16 @@ if (screen.name === "main") {
     );
   } else if (screen.name === "changelog") {
     body = <ChangelogScreen onBack={home} />;
+  } else if (screen.name === "update") {
+    body = (
+      <UpdateScreen
+        info={screen.info}
+        kind={installKind()}
+        router={router}
+        onUpdated={() => setNewer(null)}
+        onBack={home}
+      />
+    );
   } else if (screen.name === "toolsdeny") {
     body = <ToolsDenyScreen cfg={cfg} commit={commit} onBack={() => go({ name: "providers" })} />;
   } else if (screen.name === "tools") {
@@ -622,7 +654,10 @@ if (screen.name === "main") {
 
   return (
     <Box flexDirection="column" paddingX={1}>
-      <Text bold>Claude Code Configurator · v{APP_VERSION}</Text>
+      <Text bold wrap="truncate-end">
+        Claude Code Configurator · v{APP_VERSION}
+        {update && screen.name === "main" ? ` · ↑ ${update.tag} available` : ""}
+      </Text>
       <Text dimColor wrap="truncate-start">
         {CONFIG_PATH}
       </Text>

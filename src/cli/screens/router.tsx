@@ -18,6 +18,7 @@ import {
   readLog,
   removeAutostart,
   routerHealth,
+  startTrayOfRunningRouter,
   runSearch,
   SEARCH_KIND_INFO,
   SEARCH_KINDS,
@@ -308,6 +309,17 @@ export function RouterScreen({
       notify(true, `Claude via subscription: ${on ? "on" : "off"} - restart Claude Code`);
     });
 
+  /* Windows: the icon of the running router in the notification area. The icon watches router.json,
+   * so off applies within a second; on starts one at once when the router is already running
+   * (otherwise it appears with the router) */
+  const toggleTray = () => {
+    const next: RouterConfig = { ...router, tray: !router.tray };
+    if (!setRouter(next)) return;
+    if (!next.tray) return notify(true, "Tray icon: off - it leaves within a second");
+    const shown = alive ? startTrayOfRunningRouter(next) : false;
+    notify(true, shown ? "Tray icon: on" : "Tray icon: on - it appears when the router starts");
+  };
+
   const toggleScale = () => {
     const scaleUsage = !router.scaleUsage;
     if (setRouter({ ...router, scaleUsage }))
@@ -448,6 +460,7 @@ export function RouterScreen({
         contexts: ex?.contexts ?? {},
         sampling: ex?.sampling,
         efforts: ex?.efforts,
+        thinking: ex?.thinking,
       };
       const providers = ex
         ? router.providers.map((x) => (x.id === ex.id ? p : x))
@@ -747,6 +760,17 @@ export function RouterScreen({
         onLeft: toggleAuto,
         onRight: toggleAuto,
       },
+      ...(isWin
+        ? [
+            {
+              label: "Tray icon",
+              flag: router.tray,
+              onSelect: toggleTray,
+              onLeft: toggleTray,
+              onRight: toggleTray,
+            },
+          ]
+        : []),
       {
         label: "Scale usage to context",
         flag: router.scaleUsage,

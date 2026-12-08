@@ -16,7 +16,9 @@ export function listenNode(port: number, fetchHandler: Fetch) {
     const ac = new AbortController();
     const abort = () => { if (!ac.signal.aborted) ac.abort(); };
     msg.on("aborted", abort);
-    msg.on("close", () => { if (!res.writableEnded) abort(); });
+    // the RESPONSE's close: IncomingMessage's own "close" fires as soon as the request body is read
+    // (Node 16+), which flagged every request as cancelled before the handler could listen
+    res.on("close", () => { if (!res.writableEnded) abort(); });
 
     const method = msg.method ?? "GET";
     const url = `http://127.0.0.1:${port}${msg.url ?? "/"}`;

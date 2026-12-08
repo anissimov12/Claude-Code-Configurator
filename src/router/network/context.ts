@@ -4,7 +4,7 @@
 
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { FACTORS_FILE } from "../system/paths";
-import { loadRouter, saveRouter } from "../system/config";
+import { readProbed, writeProbed } from "../system/config";
 import type { RouterConfig, RouterProvider } from "../system/types";
 
 /** the window Claude Code assumes for every model name it does not know */
@@ -212,7 +212,7 @@ export async function contextFor(p: RouterProvider, model: string): Promise<numb
 }
 
 /**
- * Persists a freshly probed window into provider.probed (router.json), so the TUI and
+ * Persists a freshly probed window into provider.probed (probed.json), so the TUI and
  * /v1/models can show "{provider} · {context}" even when the user never typed a manual value.
  * A manual contexts row always wins (manualContext), so this only fills in probes.
  */
@@ -220,21 +220,14 @@ export function rememberProbe(p: RouterProvider, model: string, n: number) {
   if (!n || n < 1024) return;
   if (manualContext(p, model) > 0) return; // manual wins: no reason to store the probe
   if (p.probed?.[model] === String(n)) return; // already stored
+  p.probed = { ...(p.probed ?? {}), [model]: String(n) }; // this request's config object sees it at once
   try {
-    const cfg = saveProbed(p.id, model, n);
-    if (cfg) p.probed = cfg.providers.find((x) => x.id === p.id)?.probed ?? p.probed;
+    // probed.json, not router.json: the file with the API keys is not rewritten from the request path,
+    // and a configurator save cannot wipe what was learned here
+    const all = readProbed();
+    all[p.id] = { ...(all[p.id] ?? {}), [model]: String(n) };
+    writeProbed(all);
   } catch {}
-}
-
-// re-reads router.json, stores the probe on the provider and saves it back (atomic)
-function saveProbed(id: string, model: string, n: number): RouterConfig | null {
-  const cfg = loadRouter();
-  const p = cfg.providers.find((x) => x.id === id);
-  if (!p) return null;
-  if (manualContext(p, model) > 0 || p.probed?.[model] === String(n)) return cfg;
-  p.probed = { ...(p.probed ?? {}), [model]: String(n) };
-  saveRouter(cfg);
-  return cfg;
 }
 
 /**

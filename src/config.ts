@@ -37,6 +37,7 @@ export const CHANGELOG: { ver: string; notes: string[] }[] = [
       "Credits (NEW): the last main-menu row opens full-screen credits (replaces the old hidden Made-by key sequence); ←/→ switch it to Show current config and ccfg remembers the choice",
       "README: Support the project (donation addresses) and the credits animation",
       "Support for Claude Code v2.1.335+",
+      "Update check (NEW): a newer GitHub release shows in the main menu title and as the last row (⭳ Update); the update runs the way ccfg was installed (GitHub script or npm). Settings -> TUI -> Ignore update turns it off",
     ],
   },
   {

@@ -3,6 +3,7 @@
 .      github.com/anissimov12       */
 
 import type { AnyObj, RouterProvider } from "../system/types";
+import { byModel, setPath, type BudgetRoute } from "./effort";
 
 export function systemText(sys: any): string {
   if (typeof sys === "string") return sys;
@@ -113,23 +114,36 @@ export function cleanSchema(s: any): any {
 
 export const isOpenAI = (p: RouterProvider) => /^https?:\/\/api\.openai\.com/i.test(p.baseUrl.trim());
 
-/** `effort`: the rung the Reasoning Effort Router picked for this request (null = send none) */
-export function buildUpstream(body: AnyObj, p: RouterProvider, model: string, effort: string | null = null): AnyObj {
+/** the output cap that goes upstream: Claude Code's max_tokens under the provider's own cap (0 = none) */
+export function upstreamMax(body: AnyObj, p: RouterProvider): number {
+  let max = Number(body.max_tokens) || 0;
+  const cap = Number(p.maxTokens) || 0;
+  if (max && cap) max = Math.min(max, cap);
+  return max;
+}
+
+/** `effort`: the rung the Reasoning Effort Router picked for this request (null = send none);
+ *  `budget`: the thinking-block limit and the parameter that carries it (null = none) */
+export function buildUpstream(
+  body: AnyObj,
+  p: RouterProvider,
+  model: string,
+  effort: string | null = null,
+  budget: BudgetRoute = null,
+): AnyObj {
   const req: AnyObj = {
     model,
     messages: convertMessages(systemText(body.system), body.messages ?? []),
     stream: !!body.stream,
   };
 
-  let max = Number(body.max_tokens) || 0;
-  const cap = Number(p.maxTokens) || 0;
-  if (max && cap) max = Math.min(max, cap);
+  const max = upstreamMax(body, p);
   if (max) req[isOpenAI(p) ? "max_completion_tokens" : "max_tokens"] = max;
 
   const reasoningOnly = isOpenAI(p) && /^(o\d|gpt-5)/i.test(model); // reject custom sampling
   if (!reasoningOnly) {
     // manual per-model knobs (Model Settings) win over what Claude Code sent
-    const s = p.sampling?.[model];
+    const s = byModel(p.sampling, model);
     const num = (manual: string | undefined, fromBody: unknown) => {
       const m = manual === undefined || manual === "" ? NaN : Number(manual);
       if (Number.isFinite(m)) return m;
@@ -164,6 +178,7 @@ export function buildUpstream(body: AnyObj, p: RouterProvider, model: string, ef
   }
 
   if (effort) req.reasoning_effort = effort;
+  if (budget) setPath(req, budget.param, budget.tokens);
 
   if (req.stream) req.stream_options = { include_usage: true };
   return req;
