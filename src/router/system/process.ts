@@ -8,7 +8,7 @@ import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { APP_ID, PID_FILE, ROUTER_DIR, VBS_FILE } from "./paths";
+import { APP_ID, PID_FILE, VBS_FILE, ensureDirOf } from "./paths";
 import { log } from "./logging";
 import { routerUrl } from "./config";
 import type { AnyObj, RouterConfig } from "./types";
@@ -88,7 +88,7 @@ export const quoted = (args: string[]) => args.map((a) => `"${a}"`).join(" ");
 
 // wscript with window style 0 = no window at all, not even a flash
 export function writeLauncher(): string {
-  mkdirSync(ROUTER_DIR, { recursive: true });
+  ensureDirOf(VBS_FILE);
   const vbs =
     `Set sh = CreateObject("WScript.Shell")\r\n` +
     `sh.Run "${quoted(selfCommand()).replace(/"/g, '""')}", 0, False\r\n`;

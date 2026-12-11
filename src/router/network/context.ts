@@ -2,8 +2,8 @@
 .  Please preserve the attribution   .
 .      github.com/anissimov12       */
 
-import { readFileSync, renameSync, writeFileSync } from "node:fs";
-import { FACTORS_FILE } from "../system/paths";
+import { readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { CLAUDE_SETTINGS_FILE, FACTORS_FILE } from "../system/paths";
 import { readProbed, writeProbed } from "../system/config";
 import type { RouterConfig, RouterProvider } from "../system/types";
 
@@ -238,8 +238,66 @@ export function rememberProbe(p: RouterProvider, model: string, n: number) {
 /** the global hard cap wins over whatever the model reports (and fills in when it reports nothing) */
 export const capWindow = (w: number, cfg: Pick<RouterConfig, "maxContext">) =>
   cfg.maxContext > 0 ? (w > 0 ? Math.min(w, cfg.maxContext) : cfg.maxContext) : w;
-export const scaleFor = (window: number, native = NATIVE_WINDOW) => (window > 0 ? native / window : 1);
+/**
+ * `compact` is the auto-compact window Claude Code was told for this model (0 = none/auto): it
+ * compacts at min(native, compact) *Claude-scale* tokens, and the plain native/window factor puts
+ * that point at compact/native of the real window (200k of a 1M-native model = 20%: "plenty of room
+ * left, yet it compacts"). A set value means "compact at that many real tokens": the factor makes
+ * Claude's compaction point (compact) land on min(compact, real window) real tokens.
+ */
+export const scaleFor = (window: number, native = NATIVE_WINDOW, compact = 0) =>
+  window > 0 ? (compact > 0 && compact < native ? compact / Math.min(compact, window) : native / window) : 1;
 export const scaleTok = (n: number, k: number) => (k === 1 || n <= 0 ? n : Math.max(1, Math.round(n * k)));
+
+/* Claude Code's auto-compact window as settings.json carries it: modelSettings[model].autoCompactWindow
+ * (what /autocompact saves), else the top-level autoCompactWindow, else env.CLAUDE_CODE_AUTO_COMPACT_WINDOW.
+ * Numbers of at least 100000 count; "auto" / junk = none. Re-read on mtime change (hot, like router.json). */
+const ACW_MIN = 100_000;
+const acwNum = (v: unknown): number => {
+  if (typeof v === "string") {
+    const m = /^\s*(\d+(?:\.\d+)?)\s*([km])?\s*$/i.exec(v);
+    if (!m) return 0;
+    v = Number(m[1]) * (/k/i.test(m[2] ?? "") ? 1e3 : /m/i.test(m[2] ?? "") ? 1e6 : 1);
+  }
+  const n = Number(v);
+  return Number.isFinite(n) && n >= ACW_MIN ? Math.floor(n) : 0;
+};
+const acwKey = (m: string) => m.trim().replace(/\[1m\]$/i, "").toLowerCase();
+let acwSeen = -1;
+let acwModels = new Map<string, number>();
+let acwGlobal = 0;
+function loadCompactSettings() {
+  let mt = 0;
+  try {
+    mt = statSync(CLAUDE_SETTINGS_FILE).mtimeMs;
+  } catch {
+    mt = 0; // no settings file: nothing set
+  }
+  if (mt === acwSeen) return;
+  acwSeen = mt;
+  acwModels = new Map();
+  acwGlobal = 0;
+  if (!mt) return;
+  try {
+    const j: any = JSON.parse(readFileSync(CLAUDE_SETTINGS_FILE, "utf8"));
+    for (const [k, v] of Object.entries(j?.modelSettings ?? {})) {
+      const n = acwNum((v as any)?.autoCompactWindow);
+      if (n) acwModels.set(acwKey(k), n);
+    }
+    acwGlobal = acwNum(j?.autoCompactWindow) || acwNum(j?.env?.CLAUDE_CODE_AUTO_COMPACT_WINDOW);
+  } catch {
+    acwSeen = -1; // mid-write / unreadable: try again on the next request
+  }
+}
+/** the auto-compact window Claude Code uses for this request's model (0 = none set); `names` = the spellings to try */
+export function compactWindowFor(...names: string[]): number {
+  loadCompactSettings();
+  for (const n of names) {
+    const v = acwModels.get(acwKey(n));
+    if (v) return v;
+  }
+  return acwGlobal;
+}
 
 /* GET /v1/context: the live context view for the plugins (the statusline plugin in
  * ccfg's marketplace preview reads it every step). One slot: what the last real /v1/messages

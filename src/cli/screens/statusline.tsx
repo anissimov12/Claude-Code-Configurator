@@ -5,7 +5,7 @@
 /* src/cli/screens/statusline.tsx (statusline plugin: which figures the line under the prompt shows)
 
  * Context counter, model title, effort and - only for an Anthropic subscription - the usage percent with
- * its window. Saved to ~/.claude-config/statusline.json on every change; the plugin re-reads it
+ * its window. Saved to ~/.ccfg/statusline.json on every change; the plugin re-reads it
  * on the next draw, so there is nothing to restart. */
 
 import { useState } from "react";

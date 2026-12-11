@@ -7,6 +7,7 @@
 import { useState } from "react";
 import { Box, Text } from "ink";
 import {
+  fetchContextWindow,
   knownContext,
   readActiveId,
   type ModelSampling,
@@ -220,6 +221,21 @@ export function PickerScreen({
           close();
         },
       },
+      ...(bindable
+        ? [
+            {
+              label: "⟳ Get Context",
+              run: async (v: Record<string, string>, set: (k: string, val: string) => void) => {
+                const prov = pick(v);
+                const id = prov ? bare(v, prov) : "";
+                if (!prov || !id) return "Specify the model and the provider first";
+                const n = await fetchContextWindow(prov, id);
+                if (!n) return "The provider does not report it: enter the number by hand";
+                set("context", String(n));
+              },
+            } satisfies FormAction,
+          ]
+        : []),
       ...(bindable && idx !== null
         ? [
             {

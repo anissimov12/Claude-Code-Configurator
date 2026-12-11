@@ -4,16 +4,16 @@
 
 /* src/cli/data/statusline.ts (the statusline plugin's settings file + the Anthropic-subscription check)
 
- * ~/.claude-config/statusline.json is the whole contract with plugins/statusline: the plugin
- * re-reads it by mtime on every draw, so a change lands without restarting Claude Code. A missing
- * file or key means the default (everything on). TODO: move the file under data/ with the other
- * ccfg data. */
+ * ~/.ccfg/statusline.json is the whole contract with plugins/statusline: the plugin re-reads it
+ * by mtime on every draw, so a change lands without restarting Claude Code. A missing file or
+ * key means the default (everything on). It sits in ccfg's own data folder with the other
+ * ccfg data (see router/system/paths.ts). */
 
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-import { ROUTER_DIR } from "../../router";
+import { dirname, join } from "node:path";
+import { CCFG_DIR } from "../../router";
 
-export const STATUSLINE_FILE = join(ROUTER_DIR, "statusline.json");
+export const STATUSLINE_FILE = join(CCFG_DIR, "statusline.json");
 
 export type UsageWindow = "five_hour" | "seven_day" | "both";
 export type StatuslineConfig = {
@@ -61,7 +61,7 @@ export function loadStatusline(file = STATUSLINE_FILE): StatuslineConfig {
 
 /** atomic save (.tmp → rename), like every other ccfg file */
 export function saveStatusline(cfg: StatuslineConfig, file = STATUSLINE_FILE): void {
-  mkdirSync(ROUTER_DIR, { recursive: true });
+  mkdirSync(dirname(file), { recursive: true });
   const tmp = file + ".tmp";
   writeFileSync(tmp, JSON.stringify(cfg, null, 2) + "\n");
   renameSync(tmp, file);

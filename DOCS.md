@@ -74,24 +74,32 @@ npx tsc --noEmit   # type-check (the project has no test suite)
 
 ## 2. Files the program creates
 
-Everything lives in `~/.claude-config/` (except `settings.json` itself, which stays in `~/.claude/`).
+Everything lives in `~/.ccfg/` — the same folder the installer puts `bin/` and `plugins/` into
+(except `settings.json` itself, which stays in `~/.claude/`). `CCFG_DATA_DIR` points the data
+folder elsewhere (the tests use it, so a test run never touches the real config). The data is
+split into folders so the root stays a handful of files instead of one solid sheet: `data/` is
+what the router learns, `logs/` the journals, `runtime/` the Windows-only helpers. An older
+build's `~/.claude-config` files are moved into their new homes on the first start (best-effort:
+a file a still-running older router holds is left where it is, and the old folder itself is never
+deleted).
 
 | File | What it is | Permissions / notes |
 | --- | --- | --- |
 | `~/.claude/settings.json` | Claude Code settings — **this is what the TUI edits** | A `.bak` copy of the previous state is kept next to it |
-| `~/.claude-config/router.json` | Router config: port, token, providers, webSearch, disabledTools, desktop, systemPrompt, `lastSeenSystemPrompt`, **backup** | Written `0600` (it holds API keys) |
-| `~/.claude-config/router.log` | Router journal: every request, model, context, timings | Above 1 MB the previous file becomes `router.log.old` |
-| `~/.claude-config/system-prompts.log` | The **full** system prompt and tool definitions of every request | Only when `Claude Tools Hooker → Log system prompts` is on. Above 20 MB → `.old` |
-| `~/.claude-config/tools-catalog.json` | Every tool Claude Code has ever announced | Filled automatically from live requests |
-| `~/.claude-config/router.pid` | PID of the running router process | Backup way to stop it |
-| `~/.claude-config/router.active` | id of the provider the **last chosen** `/model` model belongs to | Decides where background calls (e.g. haiku) go |
-| `~/.claude-config/autostart.vbs` | Hidden launcher for Windows autostart | UTF-16 LE + BOM so non-ASCII profile paths survive |
-| `~/.claude-config/autocontinue.json` | auto-continue's on/off state (the plugin's own file) | Survives plugin reinstalls — see §13 |
-| `~/.claude-config/update-check.json` | When ccfg last asked GitHub for a newer release and the newest tag it saw | A cache (6 h); off with `Settings → TUI → Ignore update` |
-| `~/.claude-config/last-system-prompt.txt` | The system prompt Claude Code last sent (the System Prompt editor starts from it) | Written by the router for the main thread only; not in `router.json`, so a configurator save cannot wipe it |
-| `~/.claude-config/probed.json` | Context windows the providers reported (provider id → model → tokens) | Written by the router; a manual window always wins |
-| `~/.claude-config/tray.ps1` | The Windows tray icon script | Rewritten each time the router starts it |
-| `~/.claude-config/tok-factors.json` | Learned per-model chars→tokens factors of the router's estimates | Written by the router as it learns |
+| `~/.ccfg/router.json` | Router config: port, token, providers, webSearch, disabledTools, desktop, systemPrompt, **backup** | Written `0600` (it holds API keys) |
+| `~/.ccfg/router.pid` | PID of the running router process | Backup way to stop it |
+| `~/.ccfg/statusline.json` | the statusline plugin's settings (written by Extra → statusline) | The plugin re-reads it by mtime on every draw |
+| `~/.ccfg/autocontinue.json` | auto-continue's on/off state (the plugin's own file) | Survives plugin reinstalls — see §13 |
+| `~/.ccfg/logs/router.log` | Router journal: every request, model, context, timings | Above 1 MB the previous file becomes `router.log.old` |
+| `~/.ccfg/logs/system-prompts.log` | The **full** system prompt and tool definitions of every request | Only when `Claude Tools Hooker → Log system prompts` is on. Above 20 MB → `.old` |
+| `~/.ccfg/data/tools-catalog.json` | Every tool Claude Code has ever announced | Filled automatically from live requests |
+| `~/.ccfg/data/router.active` | id of the provider the **last chosen** `/model` model belongs to | Decides where background calls (e.g. haiku) go |
+| `~/.ccfg/data/update-check.json` | When ccfg last asked GitHub for a newer release and the newest tag it saw | A cache (6 h); off with `Settings → TUI → Ignore update` |
+| `~/.ccfg/data/last-system-prompt.txt` | The system prompt Claude Code last sent (the System Prompt editor starts from it) | Written by the router for the main thread only; not in `router.json`, so a configurator save cannot wipe it |
+| `~/.ccfg/data/probed.json` | Context windows the providers reported (provider id → model → tokens) | Written by the router; a manual window always wins |
+| `~/.ccfg/data/tok-factors.json` | Learned per-model chars→tokens factors of the router's estimates | Written by the router as it learns |
+| `~/.ccfg/runtime/tray.ps1` | The Windows tray icon script | Rewritten each time the router starts it |
+| `~/.ccfg/runtime/autostart.vbs` | Hidden launcher for Windows autostart | UTF-16 LE + BOM so non-ASCII profile paths survive |
 
 All writes are **atomic**: `.tmp` first, then rename. A `.bak` with the previous state stays next
 to `settings.json` and `router.json`.
@@ -661,7 +669,7 @@ The full path: from installing the app to picking a model.
 | `Gateway auth scheme` | **bearer** |
 
 **Where to get the URL and the token:** in `ccfg` → `⇄ Router` → **Claude Desktop Router** →
-`⎘ Copy Gateway URL` and `⎘ Copy API Key`. The token lives in `~/.claude-config/router.json`
+`⎘ Copy Gateway URL` and `⎘ Copy API Key`. The token lives in `~/.ccfg/router.json`
 (`token` field) and is generated automatically on the router's first run.
 
 > `3456` is the default port. Change it on this same screen (`→` on the URL row) or in
@@ -903,7 +911,7 @@ at the end of the hint line under the prompt input:
   the hints stay visible - a rewrite would make the pill unclickable. A hint that does not
   read as «key + to/for + text» is left alone. Terminal only.
 - **Settings** — ccfg: *Extra → statusline → `s`* (each part on/off, the usage window: 5-hour /
-  7-day / both, effort, hide key hints). Saved to `~/.claude-config/statusline.json` (all on, hints shown, by
+  7-day / both, effort, hide key hints). Saved to `~/.ccfg/statusline.json` (all on, hints shown, by
   default). The plugin polls the files it depends on (`statusline.json`, `router.json`,
   `router.active`, the `/model` labels in `settings.json`) every 500 ms by mtime and redraws on a
   change, so a toggle applies within half a second, **without restarting Claude Code** and without a
@@ -967,7 +975,7 @@ A **Stop hook** that keeps the agent working until it declares the task finished
   way a thinking block is hidden. The stored message keeps it (ctrl+o shows the text as it was),
   so the contract with the plugin survives while the marker stays invisible to the person.
 - `/autocontinue` controls the check: bare = toggle, also `on` / `off` / `toggle` / `help`.
-- The state lives in **`~/.claude-config/autocontinue.json`** (the plugin's own file, not
+- The state lives in **`~/.ccfg/autocontinue.json`** (the plugin's own file, not
   router.json) — so it survives plugin reinstalls and reinstalls of ccfg. A fresh install is
   **on**.
 - Protections: one runaway prompt gets at most **30 continuations**, then the agent's natural
@@ -1048,7 +1056,7 @@ curl http://127.0.0.1:3456/health
 
 ### Where to see what really goes to the provider
 
-Turn on `Router → Claude Tools Hooker → Log system prompts` and open `~/.claude-config/system-prompts.log` — there you
+Turn on `Router → Claude Tools Hooker → Log system prompts` and open `~/.ccfg/logs/system-prompts.log` — there you
 see the system prompt, the tool list and all request parameters. This is the fastest way to
 understand why a model behaves differently than expected.
 

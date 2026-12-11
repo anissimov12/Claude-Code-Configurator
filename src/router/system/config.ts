@@ -2,8 +2,8 @@
 .  Please preserve the attribution   .
 .      github.com/anissimov12       */
 
-import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
-import { CFG_FILE, DEFAULT_PORT, PROBED_FILE, ROUTER_DIR, SEEN_PROMPT_FILE } from "./paths";
+import { copyFileSync, existsSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { CFG_FILE, DEFAULT_PORT, PROBED_FILE, SEEN_PROMPT_FILE, ensureDirOf } from "./paths";
 import { log } from "./logging";
 import { rand, str } from "./util";
 import type {
@@ -178,7 +178,7 @@ function readRouterJson(): AnyObj {
 */
 
 function atomicWrite(file: string, text: string) {
-  mkdirSync(ROUTER_DIR, { recursive: true });
+  ensureDirOf(file);
   writeFileSync(file + ".tmp", text);
   renameSync(file + ".tmp", file);
 }
@@ -289,7 +289,7 @@ export function loadRouter(): RouterConfig {
 }
 
 export function saveRouter(cfg: RouterConfig) {
-  mkdirSync(ROUTER_DIR, { recursive: true });
+  ensureDirOf(CFG_FILE);
   /* the learned data does not go into router.json (a snapshot saved from the configurator must
    * not overwrite what the router learned since). An older file that still had it gets it moved
    * out once: only when the new file does not exist yet, so a snapshot never beats the router's copy */

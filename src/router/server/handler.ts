@@ -13,7 +13,7 @@ import { recordTools } from "../tools/catalog";
 import { applyToolFilter } from "../tools/filter";
 import { ANTHROPIC_ACTIVE, getLastProvider, isPassthrough, modelNames, resolveModel, setLastProvider } from "../network/models";
 import { forwardToAnthropic } from "./passthrough";
-import { capWindow, contextFor, contextView, factorFor, knownContext, manualContext, nativeFor, noteArrival, noteCompletion, scaleFor, scaleTok, type ServedRec } from "../network/context";
+import { capWindow, compactWindowFor, contextFor, contextView, factorFor, knownContext, manualContext, nativeFor, noteArrival, noteCompletion, scaleFor, scaleTok, type ServedRec } from "../network/context";
 import { desktopError, desktopTarget } from "../network/desktop";
 import { byModel, routeBudget, routeEffort } from "../convert/effort";
 import { buildUpstream, systemText, upstreamMax } from "../convert/request";
@@ -118,7 +118,7 @@ export async function handleMessages(req: Request, cfg: RouterConfig, search = "
 
   const target = resolveTarget(cfg, incoming, getLastProvider());
   if (target && "error" in target) return refuse(400, target.error);
-  if (!target) return refuse(400, "Router has no providers - add one in claude-config");
+  if (!target) return refuse(400, "Router has no providers - add one in ccfg");
   const { provider, model } = target;
   if (!provider.baseUrl) return refuse(400, `Provider "${provider.name}" has no Base URL`);
   if (!model) return refuse(400, `Provider "${provider.name}" has no models configured`);
@@ -129,7 +129,9 @@ export async function handleMessages(req: Request, cfg: RouterConfig, search = "
   const rawWindow = cfg.scaleUsage ? await contextFor(provider, model) : 0;
   const window = cfg.scaleUsage ? capWindow(rawWindow, cfg) : 0;
   const native = nativeFor(incoming, req);
-  const k = scaleFor(window, native);
+  // Claude Code's per-model /autocompact window: it caps the point it compacts at, in the units we report
+  const compact = cfg.scaleUsage ? compactWindowFor(incoming, `${provider.id},${model}`) : 0;
+  const k = scaleFor(window, native, compact);
   const ctxSrc =
     cfg.maxContext > 0 && window === cfg.maxContext && rawWindow !== window
       ? `capped by maxContext=${cfg.maxContext}, model=${rawWindow || "unknown"}`
@@ -206,7 +208,7 @@ export async function handleMessages(req: Request, cfg: RouterConfig, search = "
 
   const initialClaudeEstimate = scaleTok(estIn, k);
   const initialPct = window > 0 ? `${(estIn / window * 100).toFixed(2)}%` : "n/a";
-  log(`${tag}${body.stream ? " (stream)" : ""} ${up.status} in ${Date.now() - t0}ms | context_estimate_calibrated=${estIn} | chars_div4=${estRaw} | estimate_factor=${tkFactor.toFixed(3)} | claude_code_input_estimate=${initialClaudeEstimate} | provider_context_window=${window || "unknown"} | estimated_provider_context_used=${initialPct} | scale=${k.toFixed(6)} | tools_sent=${toolFilter.kept}/${toolFilter.total}`);
+  log(`${tag}${body.stream ? " (stream)" : ""} ${up.status} in ${Date.now() - t0}ms | context_estimate_calibrated=${estIn} | chars_div4=${estRaw} | estimate_factor=${tkFactor.toFixed(3)} | claude_code_input_estimate=${initialClaudeEstimate} | provider_context_window=${window || "unknown"} | estimated_provider_context_used=${initialPct} | scale=${k.toFixed(6)}${compact > 0 && compact < native ? ` | claude_autocompact_window=${compact}` : ""} | tools_sent=${toolFilter.kept}/${toolFilter.total}`);
 
   if (!body.stream) {
     const raw = await up.json();
@@ -352,7 +354,11 @@ export async function handleRequest(
     let k = 1;
     const t = resolveTarget(cfg, str(body.model), getLastProvider());
     if (cfg.scaleUsage && t && "provider" in t)
-      k = scaleFor(capWindow(await contextFor(t.provider, t.model), cfg), nativeFor(str(body.model), req));
+      k = scaleFor(
+        capWindow(await contextFor(t.provider, t.model), cfg),
+        nativeFor(str(body.model), req),
+        compactWindowFor(str(body.model), `${t.provider.id},${t.model}`),
+      );
     // estimate against the prompt the hook would actually send, so the number matches the next request
     const sent = applySystemPrompt(body, cfg.systemPrompt);
     if (cfg.logSystemPrompts) logSystemPrompt(sent.body, "COUNT_TOKENS", str(body.model) || "(none)");

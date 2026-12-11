@@ -20,9 +20,9 @@
  * (a Linux tray would be an AppIndicator/StatusNotifier client - not done). */
 
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
-import { CFG_FILE, LOG_FILE, PID_FILE, ROUTER_DIR, TRAY_SCRIPT } from "./paths";
+import { CFG_FILE, LOG_FILE, PID_FILE, TRAY_SCRIPT, ensureDirOf } from "./paths";
 import { log } from "./logging";
 import { isWin, quoted, selfCommand } from "./process";
 import type { RouterConfig } from "./types";
@@ -262,7 +262,7 @@ function iconSource(): string {
 export function startTray(cfg: Pick<RouterConfig, "port" | "token" | "tray">, pid = process.pid): boolean {
   if (!isWin || !cfg.tray || !(pid > 0)) return false;
   try {
-    mkdirSync(ROUTER_DIR, { recursive: true });
+    ensureDirOf(TRAY_SCRIPT);
     writeFileSync(TRAY_SCRIPT, String.fromCharCode(0xfeff) + TRAY_PS1); // UTF-8 BOM // rewritten each time: an update of ccfg updates the menu
     const open = selfCommand().slice(0, -1); // the same command without the trailing --router = the TUI
     const child = spawn(

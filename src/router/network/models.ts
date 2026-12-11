@@ -2,8 +2,8 @@
 .  Please preserve the attribution   .
 .      github.com/anissimov12       */
 
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { ACTIVE_FILE, ROUTER_DIR } from "../system/paths";
+import { readFileSync, writeFileSync } from "node:fs";
+import { ACTIVE_FILE, ensureDirOf } from "../system/paths";
 import { ALIAS_KEYS, type RouterConfig, type RouterProvider } from "../system/types";
 
 /* MARK: active provider (follows the model that was chosen)
@@ -15,7 +15,7 @@ export function setLastProvider(id: string) {
   if (id === lastProvider) return;
   lastProvider = id;
   try {
-    mkdirSync(ROUTER_DIR, { recursive: true });
+    ensureDirOf(ACTIVE_FILE);
     writeFileSync(ACTIVE_FILE, id);
   } catch {}
 }

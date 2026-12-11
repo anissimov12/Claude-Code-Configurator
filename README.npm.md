@@ -52,8 +52,6 @@ Extra plugins are built for the **Claude Code CLI (terminal)**, where both work 
 
 ---
 
-</div>
-
 ## Supported Environments
 
 <table>
@@ -68,6 +66,8 @@ Extra plugins are built for the **Claude Code CLI (terminal)**, where both work 
 </table>
 
 ---
+
+</div>
 
 ## Install
 
@@ -129,11 +129,11 @@ npm run dev             # start with node.js
 | File | What it is |
 | --- | --- |
 | `~/.claude/settings.json` | Claude Code settings - the app edits it and keeps a `.bak` copy |
-| `~/.claude-config/router.json` | Router config (port, token, providers, hooks, system prompt), written with `0600` permissions |
-| `~/.claude-config/router.log` | What the router has been doing |
-| `~/.claude-config/system-prompts.log` | Full system prompts of every request (only when enabled) |
-| `~/.claude-config/tools-catalog.json` | Catalog of the tools Claude Code has announced |
-| `~/.claude-config/router.pid` | PID of the running router |
+| `~/.ccfg/router.json` | Router config (port, token, providers, hooks, system prompt), written with `0600` permissions |
+| `~/.ccfg/logs/router.log` | What the router has been doing |
+| `~/.ccfg/logs/system-prompts.log` | Full system prompts of every request (only when enabled) |
+| `~/.ccfg/data/tools-catalog.json` | Catalog of the tools Claude Code has announced |
+| `~/.ccfg/router.pid` | PID of the running router |
 
 ---
 
@@ -153,7 +153,7 @@ ccfg is free and developed in spare time. If it saves you time, you can support 
 | BTC | `bc1qsgsu9sszk46gxj7xek7eujcluahkfu3ryn8jl6` |
 | TRON | `THX1seqksC8h3He3PE2c2BadZ9XkumFatx` |
 
-Double-check an address before sending - crypto transfers cannot be reversed.
+*Double-check an address before sending*
 
 ---
 

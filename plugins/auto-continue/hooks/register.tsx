@@ -117,14 +117,16 @@ const stripIM = (t: string): string =>
 const HELP =
   'auto-continue: on every generation end it checks the agent\'s last answer. Ends with -IM_END- → ' +
   'the task is done, the agent stops; without it the agent is sent back to finish the task, and the ' +
-  'check repeats at each next generation end. · /autocontinue on|off|toggle · cap ' +
+  'check repeats at each next generation end. · /autocontinue on|off|toggle — `off` silences the ' +
+  'check for this session only (the setting is unchanged, the next session starts on); `on`/`toggle` ' +
+  'write the standing state · cap ' +
   CAP + ' continuations in a row without a tool call (a tool call renews the count), ' + TOTAL_CAP + ' per prompt, ' +
   'renewed by the person\'s prompts only (a re-prompt, a task ' +
   'notification, a scheduled wake pass the stop by) · each check draws its own chat row (a ring of ' + RING +
   ': the current prompt\'s checks, cleared by your next prompt) and a compact status line while it runs · the continuation streams ' +
   'no thought text to the chat — its "Thought for Ns" row shows duration only, its text stays in the stored block (ctrl+o) · ' +
   'the closing -IM_END- never shows in a drawn reply (ctrl+o keeps it, as with the meta rows) · ' +
-  'state: ~/.claude-config/autocontinue.json'
+  'state: ~/.ccfg/autocontinue.json'
 
 // continuations sent in a row (a main-loop tool call resets it) and in all for the prompt in flight;
 // both reset at every prompt.submit
@@ -139,20 +141,24 @@ let total = 0
 // block keeps the thought text whole (ctrl+o shows it), as it keeps -IM_END-.
 let dropThinking = false
 
-// The state file lives in ccfg's territory (~/.claude-config), not in the plugin
+// The state file lives in ccfg's territory (~/.ccfg), not in the plugin
 // copy: it survives reinstalls, and AUTOCONTINUE_FILE (env) points it elsewhere
 // for tests.
 const statePath = async ($: EngineInterface): Promise<string | null> => {
   const over = (await $.env.get('AUTOCONTINUE_FILE').catch(() => undefined)) as { value?: string } | string
   const ov = typeof over === 'string' ? over : over?.value
   if (ov) return ov
+  // CCFG_DATA_DIR is the data-folder override ccfg itself honours
+  const dd = (await $.env.get('CCFG_DATA_DIR').catch(() => undefined)) as { value?: string } | string | undefined
+  const ddv = (typeof dd === 'string' ? dd : dd?.value || '').trim()
+  if (ddv) return `${ddv.replace(/\\/g, '/').replace(/\/+$/, '')}/autocontinue.json`
   let home = ''
   try {
     home = (await $.env.get('HOME')) || (await $.env.get('USERPROFILE')) || ''
   } catch {
     home = ''
   }
-  return home ? `${home}/.claude-config/autocontinue.json` : null
+  return home ? `${home}/.ccfg/autocontinue.json` : null
 }
 
 // null = HOME unreachable: the plugin runs with its default (on), per session
@@ -166,9 +172,25 @@ const readOn = async ($: EngineInterface, path: string | null): Promise<boolean>
   }
 }
 
+// The session-local override: /autocontinue off with the state left ON silences the check for THIS
+// session only - nothing is written to the file (the global state stays), so the next session starts
+// on again. Set by the command below; read at every stop.
+// A fresh session clears it (the session.start hook below): the process keeps its module state
+// across a /clear or a resume, so without that hook the override would ride into the new session.
+let sessionOff = false
+
 export const register: Register = (on) => {
+  // A fresh session clears the session-local override: the process keeps its module state across
+  // a /clear or a resume, so without this hook the override would ride into the new session.
+  on('session.start', async ($, e, next) => {
+    sessionOff = false
+    return next(e)
+  }).catch(ONFAIL)
+
   // /autocontinue [on|off|toggle] - the plugin's own command (commands/autocontinue.md
   // declares it); answering without next runs no command, so no model turn is spent.
+  // `off` is SESSION-local: the check is silenced for this session only, the file stays as it was,
+  // and the next session starts on again. `on` / `toggle` / bare write the file (the standing state).
   on('command.run', { command: 'autocontinue' }, async ($, e) => {
     const arg = (e.args ?? '').trim().toLowerCase()
     const path = await statePath($)
@@ -177,13 +199,27 @@ export const register: Register = (on) => {
       return { text: 'auto-continue: HOME unreachable - running with its default (on)' }
     }
     const cur = await readOn($, path)
-    const to = arg === 'on' ? true : arg === 'off' ? false : arg === '' || arg === 'toggle' ? !cur : null
+    if (arg === 'off') {
+      sessionOff = true
+      sent = 0
+      return {
+        text: cur
+          ? 'auto-continue: OFF for this session — the agent stops when it stops; the setting is unchanged for the next session'
+          : 'auto-continue: already OFF',
+      }
+    }
+    // a bare command reads the STANDING state without flipping it (the flip is `toggle`): after a
+    // session-local `off` the file stays untouched, so a read never disturbs what the next
+    // sessions inherit
+    if (arg === '') return { text: `auto-continue: now ${cur ? 'ON' : 'OFF'}. ${HELP}` }
+    const to = arg === 'on' ? true : arg === 'toggle' ? !cur : null
     if (to === null) return { text: `auto-continue: now ${cur ? 'ON' : 'OFF'}. ${HELP}` }
     try {
       await $.fs.write(path, JSON.stringify({ on: to }, null, 2))
     } catch {
       return { text: `auto-continue: could not write ${path} - staying ${cur ? 'ON' : 'OFF'}` }
     }
+    sessionOff = false
     sent = 0
     return {
       text: `auto-continue: ${to ? 'ON' : 'OFF'} — ${
@@ -224,6 +260,7 @@ export const register: Register = (on) => {
   // The check, at the engine's Stop (the end of a generation, main loop only -
   // a subagent's end is classic.SubagentStop, left alone).
   on('classic.Stop', async ($, e, next) => {
+    if (sessionOff) return next(e) // /autocontinue off: this session only, pass the stop through
     const path = await statePath($)
     if (!(await readOn($, path))) return next(e) // /autocontinue off: pass the stop through
     // The row goes up reading (checking); the verdict lands on the same row a beat later.

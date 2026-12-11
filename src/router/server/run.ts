@@ -2,8 +2,8 @@
 .  Please preserve the attribution   .
 .      github.com/anissimov12       */
 
-import { mkdirSync, unlinkSync, writeFileSync } from "node:fs";
-import { PID_FILE, ROUTER_DIR } from "../system/paths";
+import { unlinkSync, writeFileSync } from "node:fs";
+import { PID_FILE, ensureDirs } from "../system/paths";
 import { loadRouter } from "../system/config";
 import { log } from "../system/logging";
 import { loadLastProvider } from "../network/models";
@@ -14,7 +14,7 @@ import { startTray } from "../system/tray";
 const isBun = typeof (globalThis as any).Bun !== "undefined";
 
 export function runRouter() {
-  mkdirSync(ROUTER_DIR, { recursive: true });
+  ensureDirs();
   const cfg = loadRouter();
   loadLastProvider();
 

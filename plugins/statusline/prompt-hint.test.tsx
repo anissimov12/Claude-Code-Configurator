@@ -216,7 +216,7 @@ test('a big tool result moves the tail between measures', async ($, on) => {
   await ui.unmount()
 })
 
-const ROUTER_JSON = '/h/.claude-config/router.json'
+const ROUTER_JSON = '/h/.ccfg/router.json'
 
 // A router (ccfg) under the session: its 262144-token model answers a 200k
 // Claude window at k = 0.763, and GET /v1/context answers the live record —
@@ -522,5 +522,41 @@ test('a 1M riding the beta header (no [1m] in the name) scales by the record, no
   // the record's scale (3.077) replaces kOf's 0.615: the engine's stop figures ride
   // back at it - 42000/3.076923 = 13.7k. With kOf alone they would land at 68.3k.
   expect((await ui.find({ type: 'Text' }))?.text).toBe('ctrl+c to copy (13.7k/325k) | qwen')
+  await ui.unmount()
+})
+
+test('the effort the person saved for the model is on the line at session start', async ($, on) => {
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.usage', () => ({
+    value: {
+      startedAt: 0,
+      context: { window: 200000, tokens: 1000, percent: 1, breakdown: undefined },
+      rateLimits: [],
+    },
+  }))
+  on('session.model', () => ({ value: 'claude-opus-5-5' }))
+  on('env.get', (_, e) => ({ value: e.name === 'HOME' ? '/h' : undefined }))
+  on('fs.stat', () => ({ value: { kind: 'file', size: 256, mtimeMs: 7, isLink: false } }))
+  on('fs.read', (_, e) => ({
+    value: String(e.path).replace(/\\/g, '/').endsWith('/.claude/settings.json')
+      ? JSON.stringify({
+          effortLevel: 'low',
+          modelSettings: { 'claude-opus-5-5': { effortLevel: 'xhigh' }, 'claude-sonnet-5-5': { effortLevel: 'high' } },
+        })
+      : '{}',
+  }))
+  on('session.measure', ($, e) => ({ changed: e.changed }))
+  on('ui.render', ($, e) => {
+    const { Text } = $.ui.resolve(e)
+    const props = e.props as { hint: string; tail?: string }
+
+    return <Text>{[props.hint, props.tail].filter(Boolean).join(' ')}</Text>
+  })
+
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+
+  const ui = await $.ui.mount({ ...HINT, surface: 'terminal' })
+  // no request has run: the level comes from the model's own row in modelSettings (not the top-level one)
+  expect((await ui.find({ type: 'Text' }))?.text).toContain('◉ xHigh')
   await ui.unmount()
 })

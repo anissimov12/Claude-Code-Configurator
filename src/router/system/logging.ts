@@ -2,15 +2,15 @@
 .  Please preserve the attribution   .
 .      github.com/anissimov12       */
 
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, renameSync, statSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { LOG_FILE, ROUTER_DIR, SYSTEM_LOG_FILE } from "./paths";
+import { LOG_FILE, SYSTEM_LOG_FILE, ensureDirOf } from "./paths";
 import { str } from "./util";
 import type { AnyObj } from "./types";
 
 export function log(line: string) {
   try {
-    mkdirSync(ROUTER_DIR, { recursive: true });
+    ensureDirOf(LOG_FILE);
     if (existsSync(LOG_FILE) && statSync(LOG_FILE).size > 1_000_000)
       renameSync(LOG_FILE, LOG_FILE + ".old");
     appendFileSync(LOG_FILE, `${new Date().toISOString()} ${line}\n`);
@@ -49,7 +49,7 @@ export function logSystemPrompt(body: AnyObj, kind: string, tag: string) {
     } else out += "\n--- tools: none ---\n";
     out += "\n";
 
-    mkdirSync(ROUTER_DIR, { recursive: true });
+    ensureDirOf(SYSTEM_LOG_FILE);
     if (existsSync(SYSTEM_LOG_FILE) && statSync(SYSTEM_LOG_FILE).size > 20_000_000)
       renameSync(SYSTEM_LOG_FILE, SYSTEM_LOG_FILE + ".old");
     appendFileSync(SYSTEM_LOG_FILE, out);

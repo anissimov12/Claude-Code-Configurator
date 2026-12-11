@@ -6,7 +6,7 @@
 
  * The check: one unauthenticated GET of the repo's releases; only published, non-prerelease releases whose tag
  * is exactly `vX.Y.Z` count, and the newest of them is compared with APP_VERSION numerically. The answer
- * is cached for CHECK_EVERY_MS in ~/.claude-config/update-check.json (GitHub allows 60 anonymous calls an
+ * is cached for CHECK_EVERY_MS in ~/.ccfg/data/update-check.json (GitHub allows 60 anonymous calls an
  * hour), a failed check (offline, rate limit) just says nothing. The request carries nothing about the
  * person: a generic User-Agent and the repo name. Settings -> TUI -> Ignore update switches all of it off.
  *
@@ -19,11 +19,11 @@
  *   manual - running from source or a build of the repo: nothing is touched, the person is told what to do. */
 
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { APP_VERSION } from "../../config";
-import { isWin, ROUTER_DIR, UPDATE_FILE } from "../../router";
+import { isWin, UPDATE_FILE, ensureDirOf } from "../../router";
 
 export const REPO = "anissimov12/Claude-Code-Configurator";
 export const NPM_PACKAGE = "@myryafka/claude-config";
@@ -82,7 +82,7 @@ export async function checkForUpdate(): Promise<UpdateInfo | null> {
     if (!res.ok) return null;
     const latest = newestRelease(await res.json());
     try {
-      mkdirSync(ROUTER_DIR, { recursive: true });
+      ensureDirOf(UPDATE_FILE);
       writeFileSync(UPDATE_FILE, JSON.stringify({ checkedAt: Date.now(), latest: latest?.tag ?? null }));
     } catch {}
     return newer(latest);

@@ -11,8 +11,14 @@ import { render } from "ink";
 import { App } from "./cli/app";
 import { argv, CONFIG_PATH, loadConfig, saveConfig, withLoginHelper, type Json } from "./config";
 import { stripLegacyWindowEnv } from "./cli/data/router";
-import { loadRouter, runRouter } from "./router";
+import { ensureDirs, loadRouter, migrateLegacyData, runRouter } from "./router";
 
+/* one data folder (~/.ccfg, see router/system/paths.ts) with the data split into folders:
+ * data/ (what the router learns), logs/ (the journals), runtime/ (the Windows helpers).
+ * ensureDirs() makes them; migrateLegacyData() moves an older build's ~/.claude-config files
+ * into their new homes once - best-effort, and a still-running older router keeps what it holds. */
+ensureDirs();
+migrateLegacyData();
 
 if (argv.includes("--router")) {
   // headless proxy: started hidden by the configurator / Windows autostart

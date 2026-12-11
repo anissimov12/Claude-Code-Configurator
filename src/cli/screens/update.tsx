@@ -53,7 +53,7 @@ export function UpdateScreen({
   const note =
     kind === "script"
       ? `Runs the installer of the ${info.tag} release (its checksums are verified) into ${installHome()}. ` +
-        "Your settings and ~/.claude-config are not touched. A running Router keeps the old version until it is restarted."
+        "Your settings and ~/.ccfg are not touched. A running Router keeps the old version until it is restarted."
       : kind === "npm"
         ? isWin
           ? `Runs: ${manualCommand(kind, info)} in a new window after ccfg closes (Windows cannot replace a running exe). ` +

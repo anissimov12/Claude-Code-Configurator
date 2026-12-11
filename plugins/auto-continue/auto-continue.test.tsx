@@ -175,7 +175,7 @@ test('a session parked on scheduled wakes (a /loop, a cron) is passed - the wake
   expect(typeof s.block).toBe('string')
 })
 
-test('/autocontinue off lets stops stand, toggle brings the check back', async ($, on) => {
+test('/autocontinue off is session-only; the standing state is untouched', async ($, on) => {
   const fs = mkFs()
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('env.get', envMock)
@@ -186,21 +186,21 @@ test('/autocontinue off lets stops stand, toggle brings the check back', async (
   on('ui.status', () => ({ value: undefined }))
   await $.session.start(START)
 
+  // off silences the check for THIS session only: no file is written, the state stays ON
   const off = await $.command.run({ command: 'autocontinue', args: 'off' })
   expect(off.text).toContain('OFF')
+  expect(fs.store['ac-state.json']).toBeUndefined()
 
   const s = await $.classic.Stop({ stop_hook_active: false, last_assistant_message: 'unfinished' })
   expect(s.block).toBeUndefined()
 
+  // the standing state was never touched: on/toggle still read it as ON - the toggle writes it
+  // off (the file is the proof: it appears with on: false, untouched by the session off)
   const onRes = await $.command.run({ command: 'autocontinue', args: 'toggle' })
-  expect(onRes.text).toContain('ON')
+  expect(onRes.text).toContain('OFF') // the standing state was ON: the toggle writes it off
+  expect(fs.store['ac-state.json']).toContain('"on": false')
 
-  const s2 = await $.classic.Stop({ stop_hook_active: false, last_assistant_message: 'unfinished' })
-  expect(typeof s2.block).toBe('string')
-
-  // bare /autocontinue is the switch itself: it flips the state (on -> off here)
-  const bare = await $.command.run({ command: 'autocontinue', args: '' })
-  expect(bare.text).toContain('OFF')
+  // the written state off decides the stops: they stand
   const s3 = await $.classic.Stop({ stop_hook_active: true, last_assistant_message: 'unfinished' })
   expect(s3.block).toBeUndefined()
 })
@@ -305,9 +305,14 @@ test('no state file is on; a written one survives and is reread on every stop', 
   const s1 = await $.classic.Stop({ stop_hook_active: false, last_assistant_message: 'unfinished' })
   expect(typeof s1.block).toBe('string')
 
-  // the file a /autocontinue off writes is the state the next stop rereads
-  const off = await $.command.run({ command: 'autocontinue', args: 'off' })
-  expect(off.text).toContain('OFF')
+  // the file a /autocontinue toggle writes is the state the next stop rereads
+  const toggle = await $.command.run({ command: 'autocontinue', args: 'toggle' })
+  expect(toggle.text).toContain('OFF') // the standing state was on (no file): the toggle writes it off
   const s2 = await $.classic.Stop({ stop_hook_active: true, last_assistant_message: 'unfinished' })
   expect(s2.block).toBeUndefined()
+
+  // a fresh session reads the written state: still off
+  await $.session.start(START)
+  const s3 = await $.classic.Stop({ stop_hook_active: false, last_assistant_message: 'unfinished' })
+  expect(s3.block).toBeUndefined()
 })

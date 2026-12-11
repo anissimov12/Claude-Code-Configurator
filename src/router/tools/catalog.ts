@@ -1,5 +1,5 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
-import { ROUTER_DIR, SYSTEM_LOG_FILE, TOOLS_FILE } from "../system/paths";
+import { existsSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { SYSTEM_LOG_FILE, TOOLS_FILE, ensureDirOf } from "../system/paths";
 import type { ImportResult } from "../system/types";
 import type { ToolCatalog, ToolEntry, ToolInfo } from "./types";
 import { isMcpPluginTool, isServerSearchTool, parseToolsFromLog } from "./parse";
@@ -32,7 +32,7 @@ export function recordTools(list: ToolInfo[], fresh = false): number {
   }
   if (changed)
     try {
-      mkdirSync(ROUTER_DIR, { recursive: true });
+      ensureDirOf(TOOLS_FILE);
       const tmp = TOOLS_FILE + ".tmp";
       writeFileSync(tmp, JSON.stringify({ updated: new Date().toISOString(), tools: toolsMem }, null, 2) + "\n");
       renameSync(tmp, TOOLS_FILE);

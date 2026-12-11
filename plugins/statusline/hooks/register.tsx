@@ -22,7 +22,7 @@ const modelAtom = atom({ plugin: 'statusline', key: 'model' } as const, null as 
 const effortAtom = atom({ plugin: 'statusline', key: 'effort' } as const, null as string | null)
 const viewValue = derive([usageAtom, limitsAtom, modelAtom, effortAtom], (usage, limits, model, effort) => ({ usage, limits, model, effort }))
 
-// ~/.claude-config/statusline.json - written by ccfg's Extra → statusline screen, read here by
+// ~/.ccfg/statusline.json - written by ccfg's Extra → statusline screen, read here by
 // mtime on every draw, so a change lands without restarting Claude Code. STATUSLINE_FILE (env)
 // points it elsewhere for tests. A missing file / key means the default: everything on.
 type WindowPick = 'five_hour' | 'seven_day' | 'both'
@@ -54,6 +54,17 @@ const homeOf = async ($: EngineInterface): Promise<string> => {
   return h
 }
 
+// ccfg's data folder: CCFG_DATA_DIR (the same override ccfg itself honours), else ~/.ccfg
+let ccfgDirCache: string | null = null
+const ccfgDir = async ($: EngineInterface): Promise<string> => {
+  if (ccfgDirCache) return ccfgDirCache
+  const o = envVal(await $.env.get('CCFG_DATA_DIR').catch(() => undefined)).trim()
+  if (o) return (ccfgDirCache = o.replace(/\\/g, '/').replace(/\/+$/, ''))
+  const h = await homeOf($)
+  if (!h) return ''
+  return (ccfgDirCache = `${h}/.ccfg`)
+}
+
 let linePath: string | null = null
 const readLine = async ($: EngineInterface): Promise<Line> => {
   try {
@@ -61,9 +72,9 @@ const readLine = async ($: EngineInterface): Promise<Line> => {
     if (!path) {
       path = envVal(await $.env.get('STATUSLINE_FILE').catch(() => undefined))
       if (!path) {
-        const h = await homeOf($)
-        if (!h) return line
-        path = `${h}/.claude-config/statusline.json`
+        const dir = await ccfgDir($)
+        if (!dir) return line
+        path = `${dir}/statusline.json`
       }
       linePath = path
     }
@@ -240,6 +251,16 @@ const targetOf = (c: RouterCfg | null, model: string): { p: Provider; name: stri
   if (!c || !c.enabled) return null
   const ps = c.providers ?? []
   const raw = model.trim().replace(/\[1m\]$/i, '')
+  const comma = raw.indexOf(',')
+  // `provider,`: its provider decides the target - never the last chosen one (actId). Before the
+  // pick lands (the first draw after a switch) actId still names the old provider, and a fallback
+  // there priced the fill against the wrong window. A name the provider has no row of yet resolves
+  // to its first listed model (the router resolves it the same way), keeping the picked provider.
+  if (comma > 0) {
+    const pid = raw.slice(0, comma).trim().toLowerCase()
+    const p = ps.find((x) => x.id.toLowerCase() === pid || (x.name ?? '').toLowerCase() === pid)
+    if (p) return { p, name: raw.slice(comma + 1).trim() || namesOf(p)[0] || '' }
+  }
   const lower = raw.toLowerCase()
   const al = c.desktop?.aliases?.find(
     (a) => (a.id ?? '').trim().replace(/\[1m\]$/i, '').toLowerCase() === lower,
@@ -247,14 +268,6 @@ const targetOf = (c: RouterCfg | null, model: string): { p: Provider; name: stri
   if (al && al.model.trim()) {
     const ap = ps.find((x) => x.id === al.provider)
     if (ap) return { p: ap, name: al.model.trim() }
-  }
-  const comma = raw.indexOf(',')
-  if (comma > 0) {
-    const pid = raw.slice(0, comma).trim().toLowerCase()
-    const p = ps.find(
-      (x) => x.id.toLowerCase() === pid || (x.name ?? '').toLowerCase() === pid,
-    )
-    if (p) return { p, name: raw.slice(comma + 1).trim() || namesOf(p)[0] || '' }
   }
   // mixed mode: the router passes a bare Claude name to Anthropic untouched - no provider, no scaling,
   // no real window of ours; a background haiku does so only while the last chosen model was a Claude one
@@ -285,10 +298,10 @@ let actSeen = -1
 
 const readRouter = async ($: EngineInterface): Promise<RouterCfg | null> => {
   try {
-    const home = await homeOf($)
-    if (!home) return cfg
+    const dir = await ccfgDir($)
+    if (!dir) return cfg
     try {
-      const act = `${home}/.claude-config/router.active`
+      const act = `${dir}/data/router.active`
       const ast = await $.fs.stat(act)
       if (actSeen !== ast.mtimeMs) {
         actSeen = ast.mtimeMs
@@ -298,7 +311,7 @@ const readRouter = async ($: EngineInterface): Promise<RouterCfg | null> => {
       actSeen = -1
       actId = ''
     }
-    const path = `${home}/.claude-config/router.json`
+    const path = `${dir}/router.json`
     const st = await $.fs.stat(path)
     if (cfgSeen === st.mtimeMs) return cfg
     cfgSeen = st.mtimeMs
@@ -434,6 +447,11 @@ let pickLabels: { [model: string]: string } = {}
 // session/step reports does not always carry the `provider,` prefix of the /model row
 let bareLabels: { [name: string]: string } = {}
 let pickSeen = -1
+// The effort the person saved per model (settings.json `modelSettings[model].effortLevel`, what /effort
+// writes) and the top-level `effortLevel`: the line shows it from the first draw of a session, long before
+// any request tells the effort it really asked for. Keys are folded like ctxKey (no [1m], lower case).
+let effortModels: { [model: string]: string } = {}
+let effortTop = ''
 const readPickLabels = async ($: EngineInterface): Promise<void> => {
   try {
     const h = await homeOf($)
@@ -442,7 +460,19 @@ const readPickLabels = async ($: EngineInterface): Promise<void> => {
     const st = await $.fs.stat(path)
     if (pickSeen === st.mtimeMs) return
     pickSeen = st.mtimeMs
-    const j = JSON.parse(await $.fs.read(path)) as { modelPicker?: { options?: { model?: string; label?: string }[] } }
+    const j = JSON.parse(await $.fs.read(path)) as {
+      modelPicker?: { options?: { model?: string; label?: string }[] }
+      modelSettings?: { [model: string]: { effortLevel?: unknown } | null }
+      effortLevel?: unknown
+    }
+    const ef: { [model: string]: string } = {}
+    for (const [k, v] of Object.entries(j.modelSettings ?? {})) {
+      const lv = typeof v?.effortLevel === 'string' ? v.effortLevel.trim().toLowerCase() : ''
+      if (lv in EFFORT) ef[ctxKey(k)] = lv
+    }
+    effortModels = ef
+    const top = typeof j.effortLevel === 'string' ? j.effortLevel.trim().toLowerCase() : ''
+    effortTop = top in EFFORT ? top : ''
     const next: { [model: string]: string } = {}
     const bare: { [name: string]: string | null } = {}
     for (const o of j.modelPicker?.options ?? []) {
@@ -577,6 +607,49 @@ const setEffort = async ($: EngineInterface, effort: string | number | undefined
   effortKey = next
   await update($, effortAtom, () => next)
 }
+// The engine keeps the session's active effort level in CLAUDE_EFFORT, exposed to every hook. The atom
+// is written at each step (turn.step carries the level the request really asked for); a draw reads the
+// env too, so a change between turns lands on the line before its first request runs. `auto` / `unset`
+// (the engine sends no effort) read as none: the atom keeps the step's word until one says otherwise.
+let effortSeen: string | null = null
+const effortFromEnv = async ($: EngineInterface): Promise<string | null> => {
+  try {
+    const v = await $.env.get('CLAUDE_EFFORT').catch(() => undefined)
+    const s = envVal(v).trim().toLowerCase() || ''
+    if (s === effortSeen) return effortKey
+    effortSeen = s
+    if (!s || !(s in EFFORT)) return effortKey
+    await setEffort($, s)
+    return effortKey
+  } catch {
+    return effortKey // no reading: the last level stands
+  }
+}
+
+// The level the person saved for this model, before any step has run: the model's own row in
+// `modelSettings`, a bare family alias (`sonnet`) read as the one Claude row of that family, else the
+// top-level `effortLevel`. CLAUDE_CODE_EFFORT_LEVEL (env / settings env) is the person's override and
+// wins; `auto` / `unset` mean the engine sends none, which reads as no level. null = nothing saved.
+const savedEffort = (model: string): string | null => {
+  const key = ctxKey(model)
+  if (effortModels[key]) return effortModels[key] as string
+  const fam = FAMILY[key]
+  if (fam) {
+    const hits = Object.keys(effortModels).filter((k) => k.startsWith(`claude-${key}-`)).sort()
+    if (hits.length) return effortModels[hits[hits.length - 1] as string] as string
+  }
+  return effortTop || null
+}
+const startEffort = async ($: EngineInterface, model: string): Promise<string | null> => {
+  try {
+    const v = envVal(await $.env.get('CLAUDE_CODE_EFFORT_LEVEL').catch(() => undefined)).trim().toLowerCase()
+    if (v === 'auto' || v === 'unset') return null
+    if (v in EFFORT) return v
+  } catch {
+    // no reading of the override: the saved level stands
+  }
+  return savedEffort(model)
+}
 
 // The engine's own estimate over every category (system prompt, tool schemas, memory files, skills, messages)
 // as the fill, on Claude Code's scale and never through the router's - so it is not divided by k, only turned into the
@@ -631,6 +704,12 @@ const liveModel = async ($: EngineInterface, c: RouterCfg | null): Promise<Live 
     win = w
     curK = pass ? 1 : kOf(c, m)
   }
+  // the learned chars→tokens factors for the picked model's target: a measure that lands before the
+  // next step prices its fill with these (the old model's factors left over would price it wrong)
+  const tgt = targetOf(c, m)
+  const tkey = tgt ? `${tgt.p.id},${ctxKey(tgt.name)}` : ''
+  curRin = tkey ? ratioIn.get(tkey) ?? 1 : 1
+  curRout = tkey ? ratioOut.get(tkey) ?? 1 : 1
   liveKey = key
   liveCache = { model: m, title: titleOf(c, m), window: w }
   return liveCache
@@ -640,10 +719,17 @@ const liveModel = async ($: EngineInterface, c: RouterCfg | null): Promise<Live 
 const viewOf = async ($: EngineInterface, c: RouterCfg | null) => {
   const v = await read($, viewValue)
   const live = await liveModel($, c).catch(() => null)
-  if (!live) return { view: v, model: curModel }
+  // the effort: the atom carries the step's level; between turns a change lands from the engine's
+  // own reading of the session (CLAUDE_EFFORT) before the next step runs
+  const effort = (await effortFromEnv($)) ?? v.effort
+  const base = { ...v, effort }
+  if (!live) return { view: base, model: curModel }
+  // a pick no step has seen yet: the level saved for it (the next step's own word replaces it)
+  const picked = savedEffort(live.model)
   return {
     view: {
-      ...v,
+      ...base,
+      effort: picked ?? base.effort,
       model: live.title,
       usage: v.usage && live.window > 0 ? { ...v.usage, window: live.window } : v.usage,
     },
@@ -669,6 +755,7 @@ export const register: Register = (on) => {
       const m0 = known.context.breakdown?.model || (await $.session.model().catch(() => ''))
       mainModel = normMain(m0)
       await setModel($, c0, m0)
+      await setEffort($, (await startEffort($, m0)) ?? undefined).catch(() => {}) // shown from the first draw, before any request
       lastModel = m0 // a measure before the first step prices this model, not the router's fallback
       const rw0 = realWin(c0, m0)
       win = rw0 > 0 ? rw0 : known.context.window
