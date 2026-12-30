@@ -196,11 +196,21 @@ type RouterCfg = {
   systemPrompt?: { enabled?: boolean; useLean?: boolean; custom?: string }
   /** mixed mode: a bare Claude name goes to Anthropic on the user's login (the router's own rule, mirrored) */
   claudePassthrough?: boolean
-  desktop?: { enabled?: boolean; aliases?: { id: string; provider: string; model: string }[] }
+  desktop?: { enabled?: boolean; aliases?: { id: string; ids?: string[]; provider: string; model: string }[] }
   providers?: Provider[]
 }
 
 const ctxKey = (m: string) => m.trim().replace(/\[1m\]$/i, '').toLowerCase()
+
+const acwNum = (value: unknown): number => {
+  if (typeof value === 'string') {
+    const match = /^\s*(\d+(?:\.\d+)?)\s*([km])?\s*$/i.exec(value)
+    if (!match) return 0
+    value = Number(match[1]) * (/k/i.test(match[2] ?? '') ? 1e3 : /m/i.test(match[2] ?? '') ? 1e6 : 1)
+  }
+  const n = Number(value)
+  return Number.isFinite(n) && n >= 100_000 ? Math.floor(n) : 0
+}
 
 // Fold a model name for tag matching: drop the provider prefix and the
 // `[1m]` beta suffix the engine may have applied on either side.
@@ -262,8 +272,10 @@ const targetOf = (c: RouterCfg | null, model: string): { p: Provider; name: stri
     if (p) return { p, name: raw.slice(comma + 1).trim() || namesOf(p)[0] || '' }
   }
   const lower = raw.toLowerCase()
-  const al = c.desktop?.aliases?.find(
-    (a) => (a.id ?? '').trim().replace(/\[1m\]$/i, '').toLowerCase() === lower,
+  const al = c.desktop?.aliases?.find((a) =>
+    [a.id ?? '', ...(Array.isArray(a.ids) ? a.ids : [])].some((id) =>
+      (id ?? '').trim().replace(/\[1m\]$/i, '').toLowerCase() === lower,
+    ),
   )
   if (al && al.model.trim()) {
     const ap = ps.find((x) => x.id === al.provider)
@@ -295,6 +307,55 @@ let cfg: RouterCfg | null = null
 let cfgSeen = -1
 let actId = ''
 let actSeen = -1
+type ProbedData = Record<string, Record<string, string>>
+let probedData: ProbedData = {}
+let probedSeen = -1
+
+const readProbed = async ($: EngineInterface, dir: string): Promise<void> => {
+  const path = `${dir}/data/probed.json`
+  let st: { mtimeMs: number }
+  try {
+    st = await $.fs.stat(path)
+  } catch {
+    // A missing probe file means there are no learned windows; do not keep stale ones.
+    probedSeen = -1
+    probedData = {}
+    return
+  }
+  if (probedSeen === st.mtimeMs) return
+  try {
+    const parsed = JSON.parse(await $.fs.read(path))
+    const next: ProbedData = {}
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      for (const [id, rows] of Object.entries(parsed)) {
+        if (!rows || typeof rows !== 'object' || Array.isArray(rows)) continue
+        const clean: Record<string, string> = {}
+        for (const [model, value] of Object.entries(rows as Record<string, unknown>)) {
+          const n = Number(value)
+          if (model && Number.isFinite(n) && n > 0) clean[model] = String(Math.floor(n))
+        }
+        if (Object.keys(clean).length) next[id] = clean
+      }
+    }
+    probedData = next
+    probedSeen = st.mtimeMs
+  } catch {
+    // Keep the last good probe data during a transient read/parse failure.
+    probedSeen = -1
+  }
+}
+
+const withProbed = (base: RouterCfg | null): RouterCfg | null => {
+  if (!base) return base
+  return {
+    ...base,
+    providers: (base.providers ?? []).map((p) => ({
+      ...p,
+      // The separate probe file wins, just as it does in the router's loadRouter().
+      probed: probedData[p.id] ?? p.probed,
+    })),
+  }
+}
 
 const readRouter = async ($: EngineInterface): Promise<RouterCfg | null> => {
   try {
@@ -311,18 +372,20 @@ const readRouter = async ($: EngineInterface): Promise<RouterCfg | null> => {
       actSeen = -1
       actId = ''
     }
+    await readProbed($, dir)
     const path = `${dir}/router.json`
     const st = await $.fs.stat(path)
-    if (cfgSeen === st.mtimeMs) return cfg
-    cfgSeen = st.mtimeMs
-    cfg = JSON.parse(await $.fs.read(path)) as RouterCfg
-    return cfg
+    if (cfgSeen !== st.mtimeMs) {
+      cfgSeen = st.mtimeMs
+      cfg = JSON.parse(await $.fs.read(path)) as RouterCfg
+    }
+    return withProbed(cfg)
   } catch {
     // A read that fails (ccfg replacing the file just now: the rename briefly hides it on Windows, or a
     // half-written copy) is not "the router is gone": keep the last good config, or the title would
     // drop to the raw model id until the next read. Looked at again on the next draw.
     cfgSeen = -1
-    return cfg
+    return withProbed(cfg)
   }
 }
 let routerFlight: Promise<RouterCfg | null> | null = null
@@ -339,6 +402,14 @@ const loadRouter = async ($: EngineInterface): Promise<RouterCfg | null> => {
 const passing = (c: RouterCfg | null, model: string): boolean =>
   !!c && c.enabled === true && c.claudePassthrough === true && model.trim() !== '' && targetOf(c, model) === null
 
+const compactFor = (model: string, t: { p: Provider; name: string }): number => {
+  for (const name of [model, `${t.p.id},${t.name}`]) {
+    const n = compactModels[ctxKey(name)]
+    if (n) return n
+  }
+  return compactGlobal
+}
+
 const kOf = (c: RouterCfg | null, model: string): number => {
   if (!c || !c.enabled || !c.scaleUsage) return 1
   const t = targetOf(c, model)
@@ -352,7 +423,9 @@ const kOf = (c: RouterCfg | null, model: string): number => {
   // the /v1/context record carries the scale the router really applied and wins
   // over this (turn.step takes curK off it), so this is the no-record fallback.
   const native = /\[1m\]\s*$/i.test(model) ? 1_000_000 : 200_000
-  return native / w
+  const compact = compactFor(model, t)
+  // Keep the fallback identical to the router's scaleFor(), including auto-compact.
+  return compact > 0 && compact < native ? compact / Math.min(compact, w) : native / w
 }
 
 type Served = {
@@ -452,6 +525,8 @@ let pickSeen = -1
 // any request tells the effort it really asked for. Keys are folded like ctxKey (no [1m], lower case).
 let effortModels: { [model: string]: string } = {}
 let effortTop = ''
+let compactModels: Record<string, number> = {}
+let compactGlobal = 0
 const readPickLabels = async ($: EngineInterface): Promise<void> => {
   try {
     const h = await homeOf($)
@@ -462,8 +537,12 @@ const readPickLabels = async ($: EngineInterface): Promise<void> => {
     pickSeen = st.mtimeMs
     const j = JSON.parse(await $.fs.read(path)) as {
       modelPicker?: { options?: { model?: string; label?: string }[] }
-      modelSettings?: { [model: string]: { effortLevel?: unknown } | null }
+      modelSettings?: {
+        [model: string]: { effortLevel?: unknown; autoCompactWindow?: unknown } | null
+      }
       effortLevel?: unknown
+      autoCompactWindow?: unknown
+      env?: { CLAUDE_CODE_AUTO_COMPACT_WINDOW?: unknown }
     }
     const ef: { [model: string]: string } = {}
     for (const [k, v] of Object.entries(j.modelSettings ?? {})) {
@@ -473,6 +552,13 @@ const readPickLabels = async ($: EngineInterface): Promise<void> => {
     effortModels = ef
     const top = typeof j.effortLevel === 'string' ? j.effortLevel.trim().toLowerCase() : ''
     effortTop = top in EFFORT ? top : ''
+    const compact: Record<string, number> = {}
+    for (const [k, v] of Object.entries(j.modelSettings ?? {})) {
+      const n = acwNum(v?.autoCompactWindow)
+      if (n) compact[ctxKey(k)] = n
+    }
+    compactModels = compact
+    compactGlobal = acwNum(j.autoCompactWindow) || acwNum(j.env?.CLAUDE_CODE_AUTO_COMPACT_WINDOW)
     const next: { [model: string]: string } = {}
     const bare: { [name: string]: string | null } = {}
     for (const o of j.modelPicker?.options ?? []) {
@@ -518,7 +604,7 @@ const ensureConfig = async ($: EngineInterface): Promise<void> => {
 }
 
 // What the poll compares: a changed key means a file changed.
-const configKey = () => `${lineSeen}|${cfgSeen}|${pickSeen}|${actSeen}`
+const configKey = () => `${lineSeen}|${cfgSeen}|${pickSeen}|${actSeen}|${probedSeen}`
 let polling = false
 const pollConfig = async ($: EngineInterface): Promise<void> => {
   if (polling || !configReady) return
@@ -962,7 +1048,8 @@ export const register: Register = (on) => {
         // (at, seq) orders records totally: a fast pair of requests can land in one
         // millisecond and Date.now() alone would then let an older record re-snap.
         if (s && (s.at > seenAt || (s.at === seenAt && s.seq > seenSeq)) &&
-          normModel(s.incoming) === normModel(e.model)) {
+          normModel(s.incoming) === normModel(e.model) &&
+          (!tgt || (s.provider === tgt.p.id && normModel(s.model ?? '') === normModel(tgt.name)))) {
           seenAt = s.at
           seenSeq = s.seq
           if (s.window > 0) win = s.window

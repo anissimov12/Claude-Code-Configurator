@@ -4,7 +4,7 @@ This document explains what is **not visible in the interface**: how every scree
 non-obvious toggles mean, which files get created, what needs a Claude Code restart, and how to
 connect Claude Code Desktop to the local router.
 
-- Doc version: matches `ccfg` **0.5.1**
+- Doc version: matches `ccfg` **0.5.2**
 - Tested Claude Code versions: **v2.1.242 – v2.1.335+** (tested on v2.1.335) (see `claude.req.version`)
 - License: PolyForm Noncommercial 1.0.0 — noncommercial use only
 
@@ -131,8 +131,8 @@ nothing about you) for the newest published release whose tag is exactly `vX.Y.Z
 other tag shapes are ignored) and compares it with its own version number by number (`0.5.10` is newer than
 `0.5.9`). Offline or rate-limited, it simply says nothing.
 
-When a newer release exists the title of the main menu reads `Claude Code Configurator · v0.5.1 · ↑ v0.5.2 available`
-and the last row becomes `⭳ Update to v0.5.2`. It opens a confirm screen; nothing runs before you choose
+When a newer release exists the title of the main menu reads `Claude Code Configurator · v0.5.2 · ↑ v0.5.3 available`
+and the last row becomes `⭳ Update to v0.5.3`. It opens a confirm screen; nothing runs before you choose
 `Update now`. What it does follows how ccfg was installed:
 
 | Installed with | Update |
@@ -727,8 +727,10 @@ claude-8c89812674b3 -> deepseek,deepseek-chat [ctx 64000 manual] (stream) 200 in
 
 ### Privacy
 
-- **`Privacy: disable everything`** — one button sets `DISABLE_TELEMETRY=1`,
-  `DISABLE_ERROR_REPORTING=1`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`.
+- **`Privacy: disable everything`** — one button enables the privacy flags, including telemetry,
+  error reporting, non-essential traffic, attribution, GrowthBook, feedback surveys and feedback commands.
+- **`Disable feedback commands`** — `DISABLE_FEEDBACK_COMMAND=1` disables `/feedback`, `/bug`, `/share`
+  and drafted feedback.
 - **`Disable auto-updater`** — `DISABLE_AUTOUPDATER=1`.
 
 ### `Time zone from IP`
@@ -787,6 +789,17 @@ such a model as 1M-context.
   window. The router notices the `[1m]` suffix (or the `context-1m` beta header) on the request
   and scales token counts against 1M accordingly — no extra `settings.json` variable needed.
 - **Needs a Claude Code restart and re-picking the model in `/model`.**
+
+### Deferred tool loading (ToolSearch)
+
+`Settings → Tools → Deferred tool loading (ToolSearch)` writes `env.ENABLE_TOOL_SEARCH` as `"true"` when
+ToolSearch is available and `"false"` when it is excluded. The value is synchronized with both tool
+lists: `router.disabledTools` and `permissions.deny`. If either list excludes `ToolSearch`, the value is
+`"false"`; otherwise it is `"true"`.
+
+`ENABLE_TOOL_SEARCH=false` makes Claude Code load tool definitions upfront instead of using deferred
+tool search. It does not override models or organizational policies where tool search is unsupported.
+A Claude Code restart may be needed for features that read environment variables only at startup.
 
 ### `Disable auto mode`
 
@@ -1148,5 +1161,5 @@ Principles worth keeping:
 
 ---
 
-*This document matches `ccfg` 0.5.1. When the program updates, check `≡ Changelog` in the TUI and
+*This document matches `ccfg` 0.5.2. When the program updates, check `≡ Changelog` in the TUI and
 `claude.req.version` — the supported Claude Code versions are recorded there.*

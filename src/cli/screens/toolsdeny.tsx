@@ -6,8 +6,9 @@
 
 import { Box, Text } from "ink";
 import type { Json } from "../../config";
-import { LEAN_DISABLED, loadToolsCatalog, toolEntries, toolSections } from "../../router";
+import { LEAN_DISABLED, loadToolsCatalog, toolEntries, toolSections, type RouterConfig } from "../../router";
 import { deniedTools, withDeniedTools } from "../data/toolsdeny";
+import { toolSearchDisabled, withToolSearchEnv } from "../data/settings";
 import { Hint, Menu, type MenuItem } from "../ui/menu";
 import { chromeFor, useChrome, useTerminal } from "../ui/terminal";
 import { withPermissions } from "../../config";
@@ -16,10 +17,12 @@ const kTok = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n)
 
 export function ToolsDenyScreen({
   cfg,
+  router,
   commit,
   onBack,
 }: {
   cfg: Json;
+  router: RouterConfig;
   commit: (next: Json, msg: string) => boolean;
   onBack: () => void;
 }) {
@@ -39,12 +42,14 @@ export function ToolsDenyScreen({
     hint,
   });
 
-  const save = (tools: string[], msg: string) =>
-    commit(withPermissions(cfg, (p) => {
+  const save = (tools: string[], msg: string) => {
+    const next = withPermissions(cfg, (p) => {
       const deny = withDeniedTools(cfg, tools);
       if (deny.length) p.deny = deny;
       else delete p.deny;
-    }), msg);
+    });
+    return commit(withToolSearchEnv(next, toolSearchDisabled(router.disabledTools, next)), msg);
+  };
   const toggle = (name: string, why?: string) => {
     const wasOff = off.has(name);
     save(

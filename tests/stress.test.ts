@@ -280,6 +280,32 @@ describe("handleRequest under concurrency", () => {
     expect(typeof j.input_tokens).toBe("number");
     expect(j.input_tokens).toBeGreaterThan(0);
   });
+
+  test("/v1/messages/count_tokens rejects malformed JSON", async () => {
+    const req = new Request("http://127.0.0.1:3456/v1/messages/count_tokens", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-api-key": "sk-router-test" },
+      body: "{bad",
+    });
+    const res = await handleRequest(req, baseCfg());
+    expect(res.status).toBe(400);
+  });
+
+  test("/v1/messages/count_tokens rejects an unknown Desktop target in mixed mode", async () => {
+    const req = new Request("http://127.0.0.1:3456/v1/messages/count_tokens", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-api-key": "sk-router-test" },
+      body: JSON.stringify({ model: "claude-abcdef123456", messages: [{ role: "user", content: "hi" }] }),
+    });
+    const res = await handleRequest(req, { ...baseCfg(), claudePassthrough: true });
+    expect(res.status).toBe(400);
+  });
+
+  test("OpenCode Go requests without a session ID are refused locally", async () => {
+    mode = "json";
+    const res = await handleRequest(messagesRequest("local,qwen4"), baseCfg([provider({ kind: "opencode-go" })]));
+    expect(res.status).toBe(400);
+  });
 });
 
 describe("config hot reload under load", () => {

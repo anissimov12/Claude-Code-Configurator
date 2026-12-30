@@ -5,6 +5,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { ACTIVE_FILE, ensureDirOf } from "../system/paths";
 import { ALIAS_KEYS, type RouterConfig, type RouterProvider } from "../system/types";
+import { isDesktopId } from "./desktop";
 
 /* MARK: active provider (follows the model that was chosen)
 */
@@ -46,6 +47,9 @@ export function isPassthrough(cfg: RouterConfig, incoming: string, last = lastPr
   if (!raw || raw.includes(",")) return false;
   const lower = raw.toLowerCase();
   if (!(lower.startsWith("claude") || ALIAS_KEYS.some((k) => lower === k))) return false;
+  // Unknown Desktop fake IDs must reach desktopTarget(), which reports a useful local error.
+  // Otherwise mixed mode would forward them to Anthropic as if they were real Claude models.
+  if (isDesktopId(lower)) return false;
   // a Claude Desktop fake claude-<hash> ID stands for a provider model
   if (cfg.desktop.aliases.some((a) => [a.id, ...(a.ids ?? [])].some((x) => x.toLowerCase() === lower))) return false;
   if (lower.includes("haiku")) return mainThread || last === "" || last === ANTHROPIC_ACTIVE;

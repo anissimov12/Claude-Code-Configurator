@@ -45,6 +45,9 @@ const {
   convertResponse,
   AnthropicEmitter,
   synthesizeStream,
+  conversationId,
+  providerHeaders,
+  probeHeaders,
   isWebSearchRequest,
   extractQuery,
   parseWebSearch,
@@ -165,6 +168,11 @@ describe("isPassthrough (mixed mode)", () => {
   test("a provider,model binding never passes through", () => {
     const cfg = { ...baseCfg(), claudePassthrough: true };
     expect(isPassthrough(cfg, "local,qwen4")).toBe(false);
+  });
+
+  test("an unknown Desktop fake ID is not passed through to Anthropic", () => {
+    const cfg = { ...baseCfg(), claudePassthrough: true };
+    expect(isPassthrough(cfg, "claude-abcdef123456")).toBe(false);
   });
 
   test("a background haiku call follows the last chosen provider", () => {
@@ -473,6 +481,14 @@ describe("convertResponse", () => {
     const out = convertResponse({ choices: [{ message: {}, finish_reason: "stop" }] }, "qwen4", 1);
     expect(out.content).toEqual([{ type: "text", text: "" }]);
   });
+
+  test("a provider that reports no usage falls back to the estimate of what was sent", () => {
+    // 0 would read as an empty context to Claude Code: no meter, no auto-compact
+    const out = convertResponse({ choices: [{ message: { content: "x" }, finish_reason: "stop" }] }, "qwen4", 2, 500);
+    expect(out.usage.input_tokens).toBe(1000); // scaled by k=2
+    const none = convertResponse({ choices: [{ message: { content: "x" }, finish_reason: "stop" }] }, "qwen4", 1);
+    expect(none.usage.input_tokens).toBe(0); // nothing to fall back to either
+  });
 });
 
 describe("AnthropicEmitter (the SSE sequence)", () => {
@@ -543,6 +559,31 @@ describe("synthesizeStream (provider answered JSON although stream was asked)", 
     expect(text).toContain("event: message_start");
     expect(text).toContain("event: message_stop");
     expect(text).toContain('"hi"');
+  });
+});
+
+describe("OpenCode Go session identifiers", () => {
+  test("an explicit session header is preserved", () => {
+    const headers = new Headers({ "x-opencode-session": "conversation-123" });
+    expect(conversationId(headers, { messages: [] })).toBe("conversation-123");
+  });
+
+  test("a missing session ID is rejected instead of being inferred from the first prompt", () => {
+    const headers = new Headers();
+    const body = { messages: [{ role: "user", content: "same first prompt" }] };
+    expect(conversationId(headers, body)).toBeNull();
+    expect(() => providerHeaders({ kind: "opencode-go" } as RouterProvider, headers, body)).toThrow("stable session ID");
+  });
+
+  test("an explicit session field in the body is preserved", () => {
+    expect(conversationId(new Headers(), { session_id: "body-session" })).toBe("body-session");
+  });
+
+  test("catalog probes use a stable provider-specific session ID", () => {
+    const p = { id: "local", kind: "opencode-go" } as RouterProvider;
+    const first = probeHeaders(p)["x-opencode-session"];
+    expect(first).toBe(probeHeaders(p)["x-opencode-session"]);
+    expect(first).not.toBe(probeHeaders({ ...p, id: "other" })["x-opencode-session"]);
   });
 });
 

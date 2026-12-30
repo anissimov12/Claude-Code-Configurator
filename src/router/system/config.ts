@@ -225,6 +225,7 @@ export function loadRouter(): RouterConfig {
       baseUrl: str(p.baseUrl),
       apiKey: str(p.apiKey),
       maxTokens: str(p.maxTokens),
+      kind: p.kind === "opencode-go" ? ("opencode-go" as const) : undefined,
       models: {
         model: str(p.models?.model),
         sonnet: str(p.models?.sonnet),

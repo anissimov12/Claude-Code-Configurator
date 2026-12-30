@@ -633,12 +633,14 @@ if (screen.name === "main") {
       />
     );
   } else if (screen.name === "toolsdeny") {
-    body = <ToolsDenyScreen cfg={cfg} commit={commit} onBack={() => go({ name: "providers" })} />;
+    body = <ToolsDenyScreen cfg={cfg} router={router} commit={commit} onBack={() => go({ name: "providers" })} />;
   } else if (screen.name === "tools") {
     body = (
       <ToolsScreen
         router={router}
         setRouter={setRouter}
+        cfg={cfg}
+        commit={commit}
         notify={(ok, text) => setStatus({ ok, text: `${ok ? "✓" : "✗"} ${text}` })}
         onBack={() => go({ name: "settings" })}
       />

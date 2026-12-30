@@ -6,7 +6,7 @@ import { log } from "../system/logging";
 import { rand } from "../system/util";
 import type { AnyObj } from "../system/types";
 import { noteCompletion, scaleTok, type ServedRec } from "../network/context";
-import { mapStop } from "./response";
+import { completionTokens, mapStop, promptTokens } from "./response";
 
 /** Turns OpenAI deltas into a valid Anthropic event sequence.
  *
@@ -209,8 +209,9 @@ export function streamResponse(
             }
             if (ev.error) throw new Error(ev.error.message ?? JSON.stringify(ev.error));
             if (ev.usage) {
-              usage.in = ev.usage.prompt_tokens ?? usage.in;
-              usage.out = ev.usage.completion_tokens ?? usage.out;
+              // the provider's own figures, when this stream carries them (stream_options)
+              usage.in = promptTokens(ev.usage) || usage.in;
+              usage.out = completionTokens(ev.usage) || usage.out;
             }
             const ch = ev.choices?.[0];
             if (!ch) continue;
@@ -285,8 +286,9 @@ export function synthesizeStream(json: AnyObj, incoming: string, estIn: number, 
     em.tool({ index: i, id: tc.id, function: tc.function }),
   );
   em.end(ch.finish_reason, {
-    in: scaleTok(json.usage?.prompt_tokens ?? estIn, k),
-    out: scaleTok(json.usage?.completion_tokens ?? 0, k),
+    // the provider's figures, the estimate of what was sent when it gave none
+    in: scaleTok(promptTokens(json.usage) || estIn, k),
+    out: scaleTok(completionTokens(json.usage), k),
   });
   return new Response(out.join(""), { headers: SSE_HEADERS });
 }

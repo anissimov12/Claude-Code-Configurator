@@ -6,6 +6,12 @@ import { rand } from "../system/util";
 import type { AnyObj } from "../system/types";
 import { scaleTok } from "../network/context";
 
+/* The provider's own token figures, the way the OpenAI-compatible API carries them. A provider that
+ * does not answer usage at all gives nothing here, and then the caller falls back to the estimate of
+ * what it sent (0 is not an answer - Claude Code would read it as an empty context). */
+export const promptTokens = (u: AnyObj | undefined) => Math.max(0, Number(u?.prompt_tokens) || 0);
+export const completionTokens = (u: AnyObj | undefined) => Math.max(0, Number(u?.completion_tokens) || 0);
+
 /* MARK: OpenAI -> Anthropic
 */
 
@@ -21,7 +27,7 @@ export function safeJson(s: any): AnyObj {
   }
 }
 
-export function convertResponse(r: AnyObj, model: string, k: number): AnyObj {
+export function convertResponse(r: AnyObj, model: string, k: number, estIn = 0): AnyObj {
   const ch = r.choices?.[0] ?? {};
   const m = ch.message ?? {};
   const content: AnyObj[] = [];
@@ -36,6 +42,10 @@ export function convertResponse(r: AnyObj, model: string, k: number): AnyObj {
       input: safeJson(tc.function?.arguments),
     });
   if (!content.length) content.push({ type: "text", text: "" });
+  // the provider's figures when it gave them, the estimate of what was sent when it did not:
+  // reporting 0 would tell Claude Code the context is empty (no meter, no auto-compact)
+  const inTok = promptTokens(r.usage) || estIn;
+  const outTok = completionTokens(r.usage);
   return {
     id: `msg_${rand()}`,
     type: "message",
@@ -45,8 +55,8 @@ export function convertResponse(r: AnyObj, model: string, k: number): AnyObj {
     stop_reason: mapStop(ch.finish_reason, content.some((b) => b.type === "tool_use")),
     stop_sequence: null,
     usage: {
-      input_tokens: scaleTok(r.usage?.prompt_tokens ?? 0, k),
-      output_tokens: scaleTok(r.usage?.completion_tokens ?? 0, k),
+      input_tokens: scaleTok(inTok, k),
+      output_tokens: scaleTok(outTok, k),
     },
   };
 }

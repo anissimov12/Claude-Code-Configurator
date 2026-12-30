@@ -48,6 +48,11 @@ interface Preset {
   baseUrl: string;
   model?: string;
   maxTokens?: string;
+  /** house rules of the provider (see router/network/upstream.ts) */
+  kind?: RouterProvider["kind"];
+  /** per-alias defaults */
+  aliases?: { sonnet?: string; opus?: string; haiku?: string };
+  note?: string;
 }
 
 // any OpenAI-compatible endpoint works; these only save typing
@@ -59,6 +64,12 @@ const PRESETS: Preset[] = [
   { name: "Together", baseUrl: "https://api.together.xyz/v1" },
   { name: "Mistral", baseUrl: "https://api.mistral.ai/v1" },
   { name: "Gemini", baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai" },
+  {
+    name: "OpenCode Go",
+    baseUrl: "https://opencode.ai/inference/go/openai/v1",
+    kind: "opencode-go",
+    note: "OpenCode Go subscription key. A stable per-conversation session ID is required; ccfg preserves incoming session headers and body session fields and rejects requests without one. Free (anonymous) models are OpenCode-app-only.",
+  },
   { name: "Ollama (local)", baseUrl: "http://localhost:11434/v1" },
   { name: "LM Studio (local)", baseUrl: "http://localhost:1234/v1" },
   { name: "Custom (OpenAI-compatible)", baseUrl: "" },
@@ -419,10 +430,10 @@ export function RouterScreen({
       baseUrl: ex?.baseUrl ?? pre?.baseUrl ?? "",
       apiKey: ex?.apiKey ?? "",
       model: ex?.models.model ?? "",
-      sonnet: ex?.models.sonnet ?? pre?.model ?? "",
-      opus: ex?.models.opus ?? pre?.model ?? "",
+      sonnet: ex?.models.sonnet ?? pre?.aliases?.sonnet ?? pre?.model ?? "",
+      opus: ex?.models.opus ?? pre?.aliases?.opus ?? pre?.model ?? "",
       fable: ex?.models.fable ?? "",
-      haiku: ex?.models.haiku ?? pre?.model ?? "",
+      haiku: ex?.models.haiku ?? pre?.aliases?.haiku ?? pre?.model ?? "",
       maxTokens: ex?.maxTokens ?? pre?.maxTokens ?? "",
     };
     const fields: FieldDef[] = [
@@ -456,6 +467,7 @@ export function RouterScreen({
         baseUrl: t("baseUrl").replace(/\/+$/, ""),
         apiKey: t("apiKey"),
         maxTokens: t("maxTokens"),
+        kind: ex ? ex.kind : pre?.kind,
         models,
         contexts: ex?.contexts ?? {},
         sampling: ex?.sampling,
@@ -511,7 +523,7 @@ export function RouterScreen({
           ...(ex ? [{ label: "✖ Delete provider", run: del }] : []),
           { label: "← Cancel", run: () => setSub({ n: "providers" }) },
         ]}
-        note="Base URL is the OpenAI-compatible root, e.g. https://api.openai.com/v1. Empty alias = Primary model. Max output tokens caps what Claude Code asks for (DeepSeek chat: 8192). The context window of each model is set in Model list in /model."
+        note={(ex?.kind === "opencode-go" ? "OpenCode Go: " + (pre?.note ?? "OpenCode Go requires a stable session ID; ccfg preserves incoming session headers and body session fields. ") + " " : pre?.note ? pre.note + " " : "") + "Base URL is the OpenAI-compatible root, e.g. https://api.openai.com/v1. Empty alias = Primary model. Max output tokens caps what Claude Code asks for (DeepSeek chat: 8192). The context window of each model is set in Model list in /model."}
       />
     );
   }
@@ -526,6 +538,8 @@ export function RouterScreen({
       <ToolsScreen
         router={router}
         setRouter={setRouter}
+        cfg={cfg}
+        commit={commit}
         notify={notify}
         onBack={() => setSub(rootSub)}
       />

@@ -15,9 +15,10 @@ import { ANTHROPIC_ACTIVE, getLastProvider, isPassthrough, modelNames, resolveMo
 import { forwardToAnthropic } from "./passthrough";
 import { capWindow, compactWindowFor, contextFor, contextView, factorFor, knownContext, manualContext, nativeFor, noteArrival, noteCompletion, scaleFor, scaleTok, type ServedRec } from "../network/context";
 import { desktopError, desktopTarget } from "../network/desktop";
+import { providerHeaders } from "../network/upstream";
 import { byModel, routeBudget, routeEffort } from "../convert/effort";
 import { buildUpstream, systemText, upstreamMax } from "../convert/request";
-import { convertResponse } from "../convert/response";
+import { completionTokens, convertResponse, promptTokens } from "../convert/response";
 import { streamResponse, synthesizeStream } from "../convert/stream";
 import { handleWebSearch, isWebSearchRequest } from "../websearch";
 import { applySystemPrompt, recordSystemPrompt } from "../systemprompt";
@@ -185,6 +186,11 @@ export async function handleMessages(req: Request, cfg: RouterConfig, search = "
   const headers: Record<string, string> = { "content-type": "application/json" };
   if (provider.apiKey) headers.authorization = `Bearer ${provider.apiKey}`;
   if (body.stream) headers.accept = "text/event-stream";
+  try {
+    Object.assign(headers, providerHeaders(provider, req.headers, body));
+  } catch (e) {
+    return refuse(400, (e as Error).message);
+  }
 
   let up: Response;
   try {
@@ -210,22 +216,26 @@ export async function handleMessages(req: Request, cfg: RouterConfig, search = "
   const initialPct = window > 0 ? `${(estIn / window * 100).toFixed(2)}%` : "n/a";
   log(`${tag}${body.stream ? " (stream)" : ""} ${up.status} in ${Date.now() - t0}ms | context_estimate_calibrated=${estIn} | chars_div4=${estRaw} | estimate_factor=${tkFactor.toFixed(3)} | claude_code_input_estimate=${initialClaudeEstimate} | provider_context_window=${window || "unknown"} | estimated_provider_context_used=${initialPct} | scale=${k.toFixed(6)}${compact > 0 && compact < native ? ` | claude_autocompact_window=${compact}` : ""} | tools_sent=${toolFilter.kept}/${toolFilter.total}`);
 
+  /** one answer, two shapes: the provider's own token figures when it gave them, the estimate of
+   * what was sent when it gave none (a report of 0 reads as an empty context to Claude Code) */
+  const usageOf = (raw: AnyObj) => ({ in: promptTokens(raw.usage), out: completionTokens(raw.usage) });
+  const answerLog = (u: { in: number; out: number }) => {
+    const realPct = window > 0 && u.in > 0 ? `${(u.in / window * 100).toFixed(2)}%` : "n/a";
+    log(`${tag} TOKEN_CONTEXT | claude_code_input_tokens=${scaleTok(u.in || estIn, k)} | provider_actual_input_tokens=${u.in || "n/a"} | provider_context_window=${window || "unknown"} | provider_context_used=${realPct} | scale=${k.toFixed(6)} | provider_output_tokens=${u.out || "n/a"} | claude_code_output_tokens=${u.out ? scaleTok(u.out, k) : "n/a"} | input_source=${u.in ? "provider_usage" : "estimate_chars_div4"}`);
+  };
+
   if (!body.stream) {
     const raw = await up.json();
-    const upstreamIn = Number(raw.usage?.prompt_tokens ?? 0);
-    const upstreamOut = Number(raw.usage?.completion_tokens ?? 0);
-    const realPct = window > 0 && upstreamIn > 0 ? `${(upstreamIn / window * 100).toFixed(2)}%` : "n/a";
-    log(`${tag} TOKEN_CONTEXT | claude_code_input_tokens=${scaleTok(upstreamIn || estIn, k)} | provider_actual_input_tokens=${upstreamIn || "n/a"} | provider_context_window=${window || "unknown"} | provider_context_used=${realPct} | scale=${k.toFixed(6)} | provider_output_tokens=${upstreamOut || "n/a"} | claude_code_output_tokens=${upstreamOut ? scaleTok(upstreamOut, k) : "n/a"} | input_source=${upstreamIn ? "provider_usage" : "estimate_chars_div4"}`);
-    noteCompletion(rec, upstreamIn, upstreamOut);
-    return Response.json(convertResponse(raw, incoming, k));
+    const u = usageOf(raw);
+    answerLog(u);
+    noteCompletion(rec, u.in, u.out);
+    return Response.json(convertResponse(raw, incoming, k, estIn));
   }
   if (!(up.headers.get("content-type") ?? "").includes("text/event-stream")) {
     const raw = await up.json();
-    const upstreamIn = Number(raw.usage?.prompt_tokens ?? 0);
-    const upstreamOut = Number(raw.usage?.completion_tokens ?? 0);
-    const realPct = window > 0 && upstreamIn > 0 ? `${(upstreamIn / window * 100).toFixed(2)}%` : "n/a";
-    log(`${tag} TOKEN_CONTEXT | claude_code_input_tokens=${scaleTok(upstreamIn || estIn, k)} | provider_actual_input_tokens=${upstreamIn || "n/a"} | provider_context_window=${window || "unknown"} | provider_context_used=${realPct} | scale=${k.toFixed(6)} | provider_output_tokens=${upstreamOut || "n/a"} | claude_code_output_tokens=${upstreamOut ? scaleTok(upstreamOut, k) : "n/a"} | input_source=${upstreamIn ? "provider_usage" : "estimate_chars_div4"}`);
-    noteCompletion(rec, upstreamIn, upstreamOut);
+    const u = usageOf(raw);
+    answerLog(u);
+    noteCompletion(rec, u.in, u.out);
     return synthesizeStream(raw, incoming, estIn, k);
   }
   return streamResponse(up, rec, incoming, ac, estIn, tag, k, window);
@@ -341,18 +351,21 @@ export async function handleRequest(
 
   if (req.method === "POST" && path === "/v1/messages/count_tokens") {
     const rawBody = await req.text();
-    const body = (() => {
-      try {
-        return JSON.parse(rawBody);
-      } catch {
-        return {};
-      }
-    })();
+    let body: AnyObj;
+    try {
+      const parsed = JSON.parse(rawBody);
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("invalid body");
+      body = parsed;
+    } catch {
+      return errorResponse(400, "Invalid JSON body");
+    }
     // a Claude model in mixed mode is counted by Anthropic itself
     if (isPassthrough(cfg, str(body.model), getLastProvider(), Array.isArray(body.tools) && body.tools.length > 0))
       return forwardToAnthropic(req, cfg, path, url.search, rawBody, `${str(body.model) || "(none)"} COUNT_TOKENS -> anthropic`);
     let k = 1;
     const t = resolveTarget(cfg, str(body.model), getLastProvider());
+    if (!t) return refuse(400, "Router has no providers - add one in ccfg");
+    if ("error" in t) return refuse(400, t.error);
     if (cfg.scaleUsage && t && "provider" in t)
       k = scaleFor(
         capWindow(await contextFor(t.provider, t.model), cfg),

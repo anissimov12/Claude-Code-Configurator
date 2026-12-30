@@ -43,6 +43,8 @@ export interface RouterProvider {
   baseUrl: string; // OpenAI-compatible, up to /v1
   apiKey: string;
   maxTokens: string; // optional cap for max_tokens ("" = no cap)
+  /** a provider with house rules for its clients (extra request headers): see network/upstream.ts */
+  kind?: "opencode-go";
   models: RouterModels;
   /** manual context window per model name, in tokens (empty = ask the provider) */
   contexts: Record<string, string>;

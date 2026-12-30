@@ -20,7 +20,7 @@ export const CONFIG_PATH =
     ? resolve(argv[fileIdx + 1]!.replace(/^~/, homedir()))
     : join(homedir(), ".claude", "settings.json");
 
-export const APP_VERSION = "0.5.1"; // keep in sync with package.json version
+export const APP_VERSION = "0.5.2"; // keep in sync with package.json version
 
 /* The key as settings.json keeps it: our own apiKeyHelper is "echo <token>" - a helper of
  * any other shape is the user's own command and ccfg never rewrites or deletes it. */
@@ -31,6 +31,19 @@ export const ourApiKeyHelperToken = (cfg: Json) =>
 
 /* The changelog (shown full-screen from the main menu). Newest first. */
 export const CHANGELOG: { ver: string; notes: string[] }[] = [
+  {
+    ver: "0.5.2",
+    notes: [
+      "OpenCode Go (NEW): provider preset with per-alias model defaults and stable per-conversation session IDs; missing session IDs are rejected, while catalog/context probes use stable provider-scoped IDs",
+      "Router usage: provider-reported token counts are preferred, with an estimate fallback when usage is missing; token-context logging now reports actual and scaled figures",
+      "count_tokens: malformed JSON and unresolved provider/Desktop targets now return clear 400 errors",
+      "Claude Desktop Router: unknown fake claude-... IDs stay on the Desktop target instead of being passed through to Anthropic",
+      "Statusline: reads probed context windows, honors per-model and global auto-compact windows, supports Desktop alias lists, and hot-reloads router/probe changes",
+      "Settings: Disable feedback commands and Disable terminal title; Privacy: disable everything now includes feedback commands",
+      "ToolSearch (NEW): Settings → Tools toggles ENABLE_TOOL_SEARCH and keeps it synchronized with router.disabledTools and permissions.deny when both files are saved",
+      "Docs and tests: privacy/ToolSearch documentation and router/settings regression coverage updated",
+    ],
+  },
   {
     ver: "0.5.1",
     notes: [

@@ -89,13 +89,18 @@ export function Settings({
   /* a flag counts as set when it carries its disable value: "1" normally, "0" for an off-style
    * one (CLAUDE_CODE_ATTRIBUTION_HEADER=0) */
   const flagToggle = (s: (typeof BOOL_SETTINGS)[number]): MenuItem => {
-    const value = s.off ?? "1"; // an off-style flag is written as its value (e.g. "0"), not deleted
-    const on = s.off ? env[s.key] === s.off : isOn(env, s.key);
-    const toggle = () => apply({ [s.key]: on ? null : value }, `${s.label}: ${on ? "off" : "on"}`);
+    // `on`/`off` describe a feature whose values are explicit (Tool search: true/false).
+    // An absent value means the feature's default, which is on for Tool search.
+    const on = s.on ? env[s.key] !== s.off : s.off ? env[s.key] === s.off : isOn(env, s.key);
+    const toggle = () => {
+      const value = on ? (s.off ?? null) : (s.on ?? "1");
+      return apply({ [s.key]: value }, `${s.label}: ${on ? "off" : "on"}`);
+    };
     return { label: s.label, flag: on, onSelect: toggle, onLeft: toggle, onRight: toggle };
   };
   const priv = BOOL_SETTINGS.filter((s) => s.privacy);
-  const rest = BOOL_SETTINGS.filter((s) => !s.privacy);
+  const rest = BOOL_SETTINGS.filter((s) => !s.privacy && s.key !== "ENABLE_TOOL_SEARCH");
+  const toolSettings = BOOL_SETTINGS.filter((s) => s.key === "ENABLE_TOOL_SEARCH");
 
   const items: MenuItem[] = [
     { label: "Privacy", section: true, onSelect: () => {} },
@@ -169,6 +174,8 @@ export function Settings({
         onRight: () => onUi(key),
       }),
     ),
+    { label: "Tools", section: true, onSelect: () => {} },
+    ...toolSettings.map(flagToggle),
     { label: "Permissions", section: true, onSelect: () => {} },
     {
       label: "Disable auto mode",

@@ -17,6 +17,8 @@ import {
   type RouterConfig,
   type ToolCatalog,
 } from "../../router";
+import type { Json } from "../../config";
+import { TOOL_SEARCH_ENV, toolSearchDisabled, withToolSearchEnv } from "../data/settings";
 import { Hint, Menu, type MenuItem } from "../ui/menu";
 import { chromeFor, useChrome, useTerminal } from "../ui/terminal";
 import { keepIfSame } from "../ui/util";
@@ -26,11 +28,15 @@ const kTok = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n)
 export function ToolsScreen({
   router,
   setRouter,
+  cfg,
+  commit,
   notify,
   onBack,
 }: {
   router: RouterConfig;
   setRouter: (next: RouterConfig) => boolean;
+  cfg: Json;
+  commit: (next: Json, msg: string) => boolean;
   notify: (ok: boolean, text: string) => void;
   onBack: () => void;
 }) {
@@ -64,7 +70,19 @@ export function ToolsScreen({
   }, []);
 
   const save = (patch: Partial<RouterConfig>, msg: string) => {
-    if (setRouter({ ...router, ...patch })) notify(true, msg);
+    const next = { ...router, ...patch };
+    const nextOff = toolSearchDisabled(next.disabledTools, cfg);
+    const desired = nextOff ? "false" : "true";
+    const envChanged = patch.disabledTools !== undefined && cfg.env?.[TOOL_SEARCH_ENV] !== desired;
+    if (!setRouter(next)) return;
+    if (envChanged) {
+      if (!commit(withToolSearchEnv(cfg, nextOff), msg)) {
+        // Keep the two files consistent if the settings write fails.
+        setRouter(router);
+        return;
+      }
+    }
+    notify(true, msg);
   };
   const toggle = (name: string, riskyHint?: string) => {
     const wasOff = off.has(name);

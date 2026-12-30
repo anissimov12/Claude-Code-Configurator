@@ -5,6 +5,7 @@
 import { readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { CLAUDE_SETTINGS_FILE, FACTORS_FILE } from "../system/paths";
 import { readProbed, writeProbed } from "../system/config";
+import { probeHeaders } from "./upstream";
 import type { RouterConfig, RouterProvider } from "../system/types";
 
 /** the window Claude Code assumes for every model name it does not know */
@@ -81,7 +82,7 @@ export const modelItemId = (m: any) =>
 export async function fetchModelRows(p: RouterProvider): Promise<{ id: string; label?: string }[] | null> {
   const base = modelsEndpoint(p);
   if (!base) return null;
-  const headers: Record<string, string> = {};
+  const headers: Record<string, string> = { ...probeHeaders(p) };
   if (p.apiKey) headers.authorization = `Bearer ${p.apiKey}`;
   const once = async (): Promise<{ id: string; label?: string }[] | null> => {
     try {
@@ -115,7 +116,7 @@ export async function fetchModelList(p: RouterProvider): Promise<string[]> {
 export async function fetchContextWindow(p: RouterProvider, model: string): Promise<number> {
   const base = modelsEndpoint(p);
   if (!base || !model) return 0;
-  const headers: Record<string, string> = {};
+  const headers: Record<string, string> = { ...probeHeaders(p) };
   if (p.apiKey) headers.authorization = `Bearer ${p.apiKey}`;
   const deadline = AbortSignal.timeout(6000); // one budget for all probes, not 4 s each
 

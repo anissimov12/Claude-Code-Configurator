@@ -18,6 +18,7 @@ export * from "./tools/filter";
 export * from "./network/models";
 export * from "./network/context";
 export * from "./network/desktop";
+export * from "./network/upstream";
 export * from "./convert/request";
 export * from "./convert/effort";
 export * from "./convert/response";
